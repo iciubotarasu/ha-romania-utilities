@@ -125,8 +125,25 @@
       "reading_window_end": {
         "name": "Sfârșit perioadă citire"
       },
+      "distributor_window_start": {
+        "name": "Început citire distribuitor"
+      },
+      "distributor_window_end": {
+        "name": "Sfârșit citire distribuitor"
+      },
       "last_index": {
-        "name": "Ultimul index"
+        "name": "Ultimul index",
+        "state_attributes": {
+          "reading_date": {
+            "name": "Data citirii"
+          },
+          "reading_type": {
+            "name": "Tip citire"
+          },
+          "reading_type_code": {
+            "name": "Cod tip citire"
+          }
+        }
       },
       "injected_index": {
         "name": "Index energie injectată"

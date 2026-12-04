@@ -40,7 +40,8 @@ that would send you unwanted codes).
 | Meter reading window start / end | date |
 | Meter reading window open | binary sensor |
 | Invoice overdue | binary sensor |
-| Last meter index | total-increasing, usable in the Energy dashboard |
+| Last meter index | total-increasing, usable in the Energy dashboard. E·ON attributes: `reading_date`, `reading_type` (`distributor`, `self_reading`, or the raw code for other types such as estimates), `reading_type_code` |
+| Distributor reading window start / end | E·ON, date; only when E·ON announces one |
 | Injected energy index, prosumer balance, compensations | only for prosumers |
 
 **e-bloc** apartments get: balance due, maintenance list total and month,

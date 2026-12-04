@@ -17,7 +17,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import UtilitiesConfigEntry
-from .const import BILLING_ONLY_PROVIDERS, CURRENCY, PROVIDER_EBLOC, PROVIDER_HIDRO
+from .const import (
+    BILLING_ONLY_PROVIDERS,
+    CURRENCY,
+    PROVIDER_EBLOC,
+    PROVIDER_EON,
+    PROVIDER_HIDRO,
+)
 from .entity import UtilitiesEntity
 
 
@@ -48,7 +54,12 @@ def _consumption_attrs(v: dict[str, Any], provider: str) -> dict[str, Any]:
 
 
 def _index_attrs(v: dict[str, Any], provider: str) -> dict[str, Any]:
-    return {"reading_date": v.get("last_index_date")}
+    attrs: dict[str, Any] = {"reading_date": v.get("last_index_date")}
+    if provider == PROVIDER_EON:
+        # distributor / self_reading, or the raw code for other types (estimates).
+        attrs["reading_type"] = v.get("last_index_type")
+        attrs["reading_type_code"] = v.get("last_index_type_code")
+    return attrs
 
 
 SENSORS: tuple[UtilitiesSensorDescription, ...] = (
@@ -111,6 +122,14 @@ SENSORS: tuple[UtilitiesSensorDescription, ...] = (
     UtilitiesSensorDescription(
         key="reading_window_end", value_key="reading_window_end",
         device_class=SensorDeviceClass.DATE,
+    ),
+    UtilitiesSensorDescription(
+        key="distributor_window_start", value_key="distributor_window_start",
+        device_class=SensorDeviceClass.DATE, only_providers=(PROVIDER_EON,), only_if_present=True,
+    ),
+    UtilitiesSensorDescription(
+        key="distributor_window_end", value_key="distributor_window_end",
+        device_class=SensorDeviceClass.DATE, only_providers=(PROVIDER_EON,), only_if_present=True,
     ),
     UtilitiesSensorDescription(
         key="last_index", value_key="last_index", skip_providers=(PROVIDER_EBLOC,),

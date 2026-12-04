@@ -385,3 +385,35 @@ def test_orange_unpaid_count_uses_status_not_repeated_balance():
     assert out["last_invoice_amount"] == 29.63
     assert out["next_due_date"] == date(2026, 12, 16)
     assert out["days_until_due"] == 12
+
+
+def test_eon_last_index_from_invoiced_reading_with_type():
+    # Issue #1: no submission in progress, so readingDate is null and the
+    # last index, its date and its type come from oldValue / oldDate / oldReadingType.
+    raw = {**EON_RAW, "meter_index": {
+        "readingPeriod": {"startDate": "2026-12-08", "endDate": "2026-12-14",
+                          "startDateDistributor": "2026-12-08", "endDateDistributor": "2026-12-14",
+                          "inPeriod": False},
+        "indexDetails": {"devices": [{"indexes": [
+            {"code": "R", "oldValue": 1234, "oldDate": "2026-11-03", "oldReadingType": "01",
+             "readingType": "01", "readingDate": None, "currentValue": None},
+        ]}]},
+    }}
+    out = p.parse_eon_contract(raw, TODAY)
+    assert out["last_index"] == 1234
+    assert out["last_index_date"] == date(2026, 11, 3)
+    assert out["last_index_type"] == "distributor"
+    assert out["last_index_type_code"] == "01"
+    assert out["distributor_window_start"] == date(2026, 12, 8)
+    assert out["distributor_window_end"] == date(2026, 12, 14)
+
+
+def test_eon_last_index_submitted_self_reading_and_unknown_codes():
+    submitted = {"code": "ME", "oldValue": 1129, "oldDate": "2026-11-03", "oldReadingType": "02",
+                 "currentValue": 1197, "sentAt": "2026-12-02 10:51:00", "readingType": "03",
+                 "readingDate": None}
+    assert p.eon_last_reading(submitted) == (1197.0, date(2026, 12, 2), "self_reading", "03")
+    estimated = {"oldValue": 50, "oldDate": "2026-10-03", "oldReadingType": "07"}
+    assert p.eon_last_reading(estimated) == (50.0, date(2026, 10, 3), "07", "07")
+    assert p.eon_last_reading({"oldValue": 9, "oldDate": "2026-10-03", "oldReadingType": "02"})[2] == "self_reading"
+    assert p.eon_last_reading(None) == (None, None, None, None)

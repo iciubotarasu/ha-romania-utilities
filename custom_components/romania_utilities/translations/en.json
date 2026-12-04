@@ -125,8 +125,25 @@
       "reading_window_end": {
         "name": "Meter reading window end"
       },
+      "distributor_window_start": {
+        "name": "Distributor reading window start"
+      },
+      "distributor_window_end": {
+        "name": "Distributor reading window end"
+      },
       "last_index": {
-        "name": "Last meter index"
+        "name": "Last meter index",
+        "state_attributes": {
+          "reading_date": {
+            "name": "Reading date"
+          },
+          "reading_type": {
+            "name": "Reading type"
+          },
+          "reading_type_code": {
+            "name": "Reading type code"
+          }
+        }
       },
       "injected_index": {
         "name": "Injected energy index"

@@ -52,6 +52,10 @@ NORMALISED_KEYS = (
     "reading_window_open",
     "last_index",
     "last_index_date",
+    "last_index_type",
+    "last_index_type_code",
+    "distributor_window_start",
+    "distributor_window_end",
     "injected_index",
     "prosumer_balance",
     "compensation_ytd",
@@ -227,6 +231,32 @@ def _register_value(register: dict | None) -> float | None:
     return to_float(first(register, "currentValue", "oldSelfIndexValue", "value", "oldValue"))
 
 
+# E·ON reading types (SAP): "01" read by the distributor, "02" self-reading.
+# Other codes (estimates among them) are passed through as the raw code.
+EON_READING_TYPES = {"01": "distributor", "02": "self_reading"}
+
+
+def eon_last_reading(register: dict | None) -> tuple[float | None, date | None, str | None, str | None]:
+    """(index, date, readable type, raw type code) of a register's latest index.
+
+    A self-reading submitted in the current window (``currentValue`` with
+    ``sentAt``) wins; otherwise the last invoiced index (``oldValue`` with
+    ``oldDate`` and ``oldReadingType``). ``readingDate`` is only filled while
+    a reading is being submitted, so it is a last resort.
+    """
+    if not isinstance(register, dict):
+        return None, None, None, None
+    current = to_float(first(register, "currentValue", "oldSelfIndexValue"))
+    if current is not None:
+        when = to_date(first(register, "sentAt", "oldSelfIndexDate", "readingDate"))
+        return current, when, "self_reading", str(register.get("readingType") or "") or None
+    value = to_float(first(register, "oldValue", "value"))
+    when = to_date(first(register, "oldDate", "readingDate"))
+    code = str(register.get("oldReadingType") or "").strip() or None
+    readable = EON_READING_TYPES.get(code, code) if code else None
+    return value, when, readable, code
+
+
 EON_UTILITY_TYPES = {"00": "Duo", "01": "Electricity", "02": "Gas"}
 
 
@@ -308,6 +338,8 @@ def parse_eon_contract(raw: dict[str, Any], today: date) -> dict[str, Any]:
         period = meter_index.get("readingPeriod") or {}
         out["reading_window_start"] = to_date(period.get("startDate"))
         out["reading_window_end"] = to_date(period.get("endDate"))
+        out["distributor_window_start"] = to_date(period.get("startDateDistributor"))
+        out["distributor_window_end"] = to_date(period.get("endDateDistributor"))
         in_period = first(period, "inPeriod", "allowedReading")
         if in_period is not None:
             out["reading_window_open"] = bool(in_period)
@@ -318,8 +350,12 @@ def parse_eon_contract(raw: dict[str, Any], today: date) -> dict[str, Any]:
         consumption_register = _eon_register(meter_index, "R") or next(
             iter(eon_registers(meter_index)), None
         )
-        out["last_index"] = _register_value(consumption_register)
-        out["last_index_date"] = to_date(first(consumption_register, "sentAt", "readingDate"))
+        (
+            out["last_index"],
+            out["last_index_date"],
+            out["last_index_type"],
+            out["last_index_type_code"],
+        ) = eon_last_reading(consumption_register)
         out["injected_index"] = _register_value(_eon_register(meter_index, "P"))
         if out["consumption_unit"] is None and consumption_register is not None:
             out["consumption_unit"] = eon_unit(raw.get("contract"), None)
