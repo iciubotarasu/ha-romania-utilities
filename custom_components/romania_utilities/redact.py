@@ -105,6 +105,13 @@ TO_REDACT = {
     "customerId",
     "reference",
     "billingAccountId",
+    # Vodafone customer codes, bill numbers and documents
+    "crmBanFaId",
+    "banId",
+    "billNo",
+    "billDocument",
+    "vfSsoEmail",
+    "preferred_username",
     # e-bloc apartment and meter identifiers
     "ap",
     "id_contor",

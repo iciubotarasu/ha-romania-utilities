@@ -7,7 +7,8 @@
           "eon": "E·ON România (Myline)",
           "hidroelectrica": "Hidroelectrica (iHidro)",
           "ebloc": "e-bloc.ro (întreținere)",
-          "orange": "Orange România (My Orange)"
+          "orange": "Orange România (My Orange)",
+          "vodafone": "Vodafone România (My Vodafone)"
         }
       },
       "eon": {
@@ -62,12 +63,28 @@
           "username": "E-mail sau număr",
           "password": "Parolă"
         }
+      },
+      "vodafone": {
+        "title": "Sesiune Vodafone",
+        "description": "Autentificarea Vodafone cere un cod prin SMS și este protejată împotriva roboților, așa că Home Assistant nu se poate autentifica singur. În schimb, îi dai o singură dată sesiunea de pe site:\n\n1. Intră în cont pe {url} dintr-un browser de pe calculator.\n2. Apasă F12, deschide **Console**, lipește linia de mai jos și apasă Enter (dacă Chrome cere, scrie întâi `allow pasting`):\n\n`{snippet}`\n\n3. Lipește aici textul copiat.\n\nApoi Home Assistant menține singur sesiunea activă. Doar citește facturile. După aceea doar închide fila: nu apăsa Deconectare, care poate închide și sesiunea folosită de Home Assistant.",
+        "data": {
+          "session": "Sesiune"
+        }
+      },
+      "reauth_vodafone": {
+        "title": "Sesiune Vodafone nouă",
+        "description": "Vodafone a închis sesiunea salvată pentru {username}. Intră în cont pe {url}, rulează linia aceasta în consola browserului (F12 → Console) și lipește rezultatul:\n\n`{snippet}`",
+        "data": {
+          "session": "Sesiune"
+        }
       }
     },
     "error": {
       "invalid_auth": "Utilizator sau parolă greșite.",
       "invalid_code": "Codul a fost respins sau a expirat.",
-      "cannot_connect": "Furnizorul nu poate fi contactat. Încearcă mai târziu."
+      "cannot_connect": "Furnizorul nu poate fi contactat. Încearcă mai târziu.",
+      "invalid_session": "Textul nu pare o sesiune Vodafone. Lipește exact ce a copiat linia din consolă.",
+      "session_rejected": "Vodafone a respins sesiunea. Intră din nou în cont pe site și copiază una nouă."
     },
     "abort": {
       "already_configured": "Acest cont este deja configurat.",

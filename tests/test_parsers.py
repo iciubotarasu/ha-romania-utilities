@@ -417,3 +417,87 @@ def test_eon_last_index_submitted_self_reading_and_unknown_codes():
     assert p.eon_last_reading(estimated) == (50.0, date(2026, 10, 3), "07", "07")
     assert p.eon_last_reading({"oldValue": 9, "oldDate": "2026-10-03", "oldReadingType": "02"})[2] == "self_reading"
     assert p.eon_last_reading(None) == (None, None, None, None)
+
+
+# ── Vodafone ──
+
+def _vf_bill(bill_date, due, amount, left, balance=0.0):
+    return {
+        "id": "x1", "billNo": "123", "billDate": bill_date, "paymentDueDate": due,
+        "nextBillDate": "2026-12-14T08:00:00.000+00:00",
+        "amountDue": {"value": amount, "unit": "lei"}, "leftToPay": {"value": left, "unit": "lei"},
+        "paymentStatus": "PARTIALLY_PAID",
+        "financialAccount": {"accountBalance": [{"amount": {"value": balance, "unit": "lei"}}]},
+    }
+
+
+def test_vodafone_session_formats():
+    import json
+    pair = {"accessToken": "AAA", "refreshToken": "RRR"}
+    want = {"access_token": "AAA", "refresh_token": "RRR"}
+    assert p.parse_vodafone_session(json.dumps(pair)) == want
+    assert p.parse_vodafone_session("  " + json.dumps(pair) + "\n") == want
+    # The whole redux-persist store: JSON strings inside JSON, baseSSO preferred.
+    store = {"auth": json.dumps({"anonymous": {"accessToken": "X", "refreshToken": "Y"},
+                                 "baseSSO": pair}), "_persist": "{}"}
+    assert p.parse_vodafone_session(json.dumps(store)) == want
+    assert p.parse_vodafone_session("hello") is None
+    assert p.parse_vodafone_session('{"accessToken": "A"}') is None
+    assert p.parse_vodafone_session(None) is None
+
+
+def test_vodafone_contract_options():
+    roles = [
+        {"roleName": "Fixed Contract Owner", "entityClass": "Customer"},
+        {"roleName": "Fixed Contract Owner", "entityClass": "BAN",
+         "ban": {"crmBanFaId": "111", "billingBanBaStatus": "O"}},
+        {"roleName": "Contract Owner", "entityClass": "BAN",
+         "ban": {"crmBanFaId": "222", "billingBanBaStatus": "O"}},
+        {"roleName": "Contract Owner", "entityClass": "BAN",
+         "ban": {"crmBanFaId": "333", "billingBanBaStatus": "C"}},
+    ]
+    options = p.vodafone_contract_options(roles)
+    assert list(options) == ["111", "222"]
+    assert options["111"]["kind"] == "fixed" and options["111"]["name"] == "Vodafone TV & internet"
+    assert options["222"]["kind"] == "mobile" and options["222"]["label"] == "Mobile (222)"
+
+
+def test_vodafone_date():
+    assert p.vodafone_date("2026-11-14T08:00:00.000+00:00") == date(2026, 11, 14)
+    # Romanian midnight written in UTC belongs to the next day.
+    assert p.vodafone_date("2026-11-13T22:00:00.000+00:00") == date(2026, 11, 14)
+    assert p.vodafone_date("2026-11-14") == date(2026, 11, 14)
+    assert p.vodafone_date(None) is None
+
+
+def test_vodafone_bills_all_paid():
+    raw = {"bills": [
+        _vf_bill("2026-10-14T07:00:00.000+00:00", "2026-10-28T08:00:00.000+00:00", 29.32, 0),
+        _vf_bill("2026-11-14T08:00:00.000+00:00", "2026-11-28T08:00:00.000+00:00", 29.38, 0),
+    ]}
+    out = p.parse_vodafone_bills(raw, date(2026, 12, 4))
+    assert out["last_invoice_amount"] == 29.38
+    assert out["last_invoice_issue_date"] == date(2026, 11, 14)
+    assert out["last_invoice_due_date"] == date(2026, 11, 28)
+    assert out["balance"] == 0
+    assert out["unpaid_invoices"] == 0
+    assert out["last_invoice_paid"] is True
+    assert out["next_due_date"] is None and out["days_until_due"] is None
+
+
+def test_vodafone_bills_unpaid():
+    raw = {"bills": [
+        _vf_bill("2026-12-14T08:00:00.000+00:00", "2026-12-28T08:00:00.000+00:00", 30.0, 30.0, 30.0),
+        _vf_bill("2026-11-14T08:00:00.000+00:00", "2026-11-28T08:00:00.000+00:00", 29.38, 0, 30.0),
+    ]}
+    out = p.parse_vodafone_bills(raw, date(2026, 12, 20))
+    assert out["balance"] == 30.0
+    assert out["unpaid_invoices"] == 1
+    assert out["last_invoice_paid"] is False
+    assert out["next_due_date"] == date(2026, 12, 28)
+    assert out["days_until_due"] == 8
+
+
+def test_vodafone_bills_empty():
+    out = p.parse_vodafone_bills({"bills": None}, TODAY)
+    assert out["balance"] is None and out["last_invoice_amount"] is None

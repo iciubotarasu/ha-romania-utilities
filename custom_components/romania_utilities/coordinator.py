@@ -30,6 +30,7 @@ from .const import (
     PROVIDER_EBLOC,
     PROVIDER_EON,
     PROVIDER_ORANGE,
+    PROVIDER_VODAFONE,
     UPDATE_INTERVAL,
 )
 from .ebloc_api import EblocAuthError, EblocClient, EblocError
@@ -41,7 +42,9 @@ from .parsers import (
     parse_eon_contract,
     parse_hidro_account,
     parse_orange_subscriber,
+    parse_vodafone_bills,
 )
+from .vodafone_api import REFRESH_EVERY, VodafoneAuthError, VodafoneClient, VodafoneError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,7 +70,7 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.provider == PROVIDER_EON:
             # Own cookie jar: renewing the session needs E·ON's cookies, which are
             # saved with the tokens so a restart can still renew it.
-            self.client: EonClient | HidroClient | EblocClient | OrangeClient = EonClient(
+            self.client: EonClient | HidroClient | EblocClient | OrangeClient | VodafoneClient = EonClient(
                 async_create_clientsession(hass, cookie_jar=CookieJar()),
                 entry.data[CONF_USERNAME],
                 entry.data[CONF_PASSWORD],
@@ -80,6 +83,9 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 entry.data[CONF_USERNAME],
                 entry.data[CONF_PASSWORD],
             )
+        elif self.provider == PROVIDER_VODAFONE:
+            # No password: the session pasted from vodafone.ro is renewed here.
+            self.client = VodafoneClient(session, entry.data.get(CONF_TOKENS) or {})
         elif self.provider == PROVIDER_ORANGE:
             self.client = OrangeClient(
                 session, entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD]
@@ -116,7 +122,7 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @callback
     def async_start_keepalive(self) -> Callable[[], None]:
-        """E·ON: renew the session every few minutes. Returns the stop callback.
+        """E·ON and Vodafone: renew the session regularly. Returns the stop callback.
 
         It stops when Home Assistant shuts down: a renewal that finishes after
         the final state write would leave the old, already replaced session on
@@ -160,12 +166,16 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 data = await self._update_ebloc(today)
             elif self.provider == PROVIDER_ORANGE:
                 data = await self._update_orange(today)
+            elif self.provider == PROVIDER_VODAFONE:
+                data = await self._update_vodafone(today)
             else:
                 data = await self._update_hidro(today)
-        except (EonAuthError, HidroAuthError, EblocAuthError, OrangeAuthError) as err:
+        except (
+            EonAuthError, HidroAuthError, EblocAuthError, OrangeAuthError, VodafoneAuthError
+        ) as err:
             self._auth_failure(err)
             raise ConfigEntryAuthFailed(str(err)) from err
-        except (EonError, HidroError, EblocError, OrangeError) as err:
+        except (EonError, HidroError, EblocError, OrangeError, VodafoneError) as err:
             raise UpdateFailed(str(err)) from err
         return data
 
@@ -207,8 +217,18 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data[contract["id"]] = parse_orange_subscriber(raw, contract["id"], today)
         return data
 
+    async def _update_vodafone(self, today: Any) -> dict[str, Any]:
+        client: VodafoneClient = self.client  # type: ignore[assignment]
+        data: dict[str, Any] = {}
+        for contract in self.contracts:
+            raw = await client.fetch_ban(contract)
+            self.raw[contract["id"]] = raw
+            data[contract["id"]] = parse_vodafone_bills(raw, today)
+        self._persist_tokens(client.tokens)
+        return data
+
     def _persist_tokens(self, tokens: dict[str, Any]) -> None:
-        """Keep the latest E·ON session so restarts don't need a new (2FA) login."""
+        """Keep the latest session so restarts don't need a new (2FA) login."""
         if tokens.get("access_token") and tokens != self.config_entry.data.get(CONF_TOKENS):
             self.hass.config_entries.async_update_entry(
                 self.config_entry, data={**self.config_entry.data, CONF_TOKENS: tokens}
@@ -221,11 +241,12 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         hours, so without this the token would always be expired by the next
         poll and a 2FA account would need a new code every time.
         """
-        if (
-            self.provider != PROVIDER_EON
-            or self.auth_failed
-            or self.hass.state is not CoreState.running
-        ):
+        if self.auth_failed or self.hass.state is not CoreState.running:
+            return
+        if self.provider == PROVIDER_VODAFONE:
+            await self._vodafone_keepalive()
+            return
+        if self.provider != PROVIDER_EON:
             return
         client: EonClient = self.client  # type: ignore[assignment]
         if client.seconds_left > KEEPALIVE_MARGIN:
@@ -242,3 +263,18 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("E·ON keep-alive failed, will retry: %s", err)
             return
         self._persist_tokens(client.tokens)
+
+    async def _vodafone_keepalive(self) -> None:
+        """Vodafone: renew the pasted session regularly so it never goes idle."""
+        client: VodafoneClient = self.client  # type: ignore[assignment]
+        try:
+            renewed = await client.ensure_fresh(REFRESH_EVERY)
+        except VodafoneAuthError as err:
+            self._auth_failure(err)
+            self.config_entry.async_start_reauth(self.hass)
+            return
+        except VodafoneError as err:
+            _LOGGER.debug("Vodafone keep-alive failed, will retry: %s", err)
+            return
+        if renewed:
+            self._persist_tokens(client.tokens)

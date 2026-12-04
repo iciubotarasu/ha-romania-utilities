@@ -31,6 +31,7 @@ from .const import (
     CONF_MFA_CODE,
     CONF_MFA_REQUIRED,
     CONF_PROVIDER,
+    CONF_SESSION,
     CONF_TOKENS,
     DOMAIN,
     PROVIDER_EBLOC,
@@ -38,6 +39,7 @@ from .const import (
     PROVIDER_HIDRO,
     PROVIDER_NAMES,
     PROVIDER_ORANGE,
+    PROVIDER_VODAFONE,
 )
 from .ebloc_api import EblocAuthError, EblocClient, EblocError
 from .eon_api import EonAuthError, EonClient, EonError, EonMfaRequired
@@ -48,11 +50,19 @@ from .parsers import (
     eon_contract_options,
     hidro_contract_options,
     orange_contract_options,
+    parse_vodafone_session,
+    vodafone_contract_options,
 )
+from .vodafone_api import VodafoneAuthError, VodafoneClient, VodafoneError
 
 _LOGGER = logging.getLogger(__name__)
 
 PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+SESSION_SELECTOR = TextSelector(TextSelectorConfig(multiline=True))
+
+# Run in the browser console on vodafone.ro while logged in: copies the
+# website's session (access + refresh token) to the clipboard.
+VODAFONE_SNIPPET = "copy(JSON.parse(JSON.parse(localStorage['persist:root']).auth).baseSSO)"
 
 
 class RomaniaUtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -74,12 +84,15 @@ class RomaniaUtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
         self._mfa_recipient: str = ""
         self._mfa_required = False
         self._available: dict[str, dict[str, Any]] = {}
+        self._vodafone: VodafoneClient | None = None
 
     # ── provider + credentials ──
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_show_menu(
-            step_id="user", menu_options=[PROVIDER_EON, PROVIDER_HIDRO, PROVIDER_EBLOC, PROVIDER_ORANGE]
+            step_id="user", menu_options=[
+                PROVIDER_EON, PROVIDER_HIDRO, PROVIDER_EBLOC, PROVIDER_ORANGE, PROVIDER_VODAFONE
+            ],
         )
 
     async def async_step_eon(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -99,6 +112,58 @@ class RomaniaUtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_orange(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         self._provider = PROVIDER_ORANGE
         return await self._credentials_step(PROVIDER_ORANGE, user_input)
+
+    async def async_step_vodafone(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Vodafone: paste the website session (the login itself has SMS + bot checks)."""
+        self._provider = PROVIDER_VODAFONE
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            result = await self._vodafone_session(user_input[CONF_SESSION], errors)
+            if result is not None:
+                return result
+        return self._vodafone_form("vodafone", errors)
+
+    def _vodafone_form(self, step_id: str, errors: dict[str, str]) -> ConfigFlowResult:
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=vol.Schema({vol.Required(CONF_SESSION): SESSION_SELECTOR}),
+            description_placeholders={
+                "snippet": VODAFONE_SNIPPET,
+                "url": "https://www.vodafone.ro/ecare/dashboard",
+                "username": self._username or "",
+            },
+            errors=errors,
+        )
+
+    async def _vodafone_session(
+        self, pasted: str, errors: dict[str, str]
+    ) -> ConfigFlowResult | None:
+        tokens = parse_vodafone_session(pasted)
+        if not tokens:
+            errors["base"] = "invalid_session"
+            return None
+        client = VodafoneClient(async_get_clientsession(self.hass), tokens)
+        try:
+            await client.refresh()
+            roles = await client.get_roles()
+            name = await client.get_account_name()
+        except VodafoneAuthError:
+            errors["base"] = "session_rejected"
+            return None
+        except VodafoneError as err:
+            _LOGGER.warning("Vodafone session check failed: %s", err)
+            errors["base"] = "cannot_connect"
+            return None
+        self._vodafone = client
+        self._available = vodafone_contract_options(roles)
+        if self.source == "reauth":
+            return self._finish_reauth()
+        self._username = name or next(iter(self._available), "vodafone")
+        await self.async_set_unique_id(f"{PROVIDER_VODAFONE}_{self._username.lower()}")
+        self._abort_if_unique_id_configured()
+        return await self._after_contracts_known()
 
     async def _credentials_step(
         self, step_id: str, user_input: dict[str, Any] | None
@@ -213,6 +278,9 @@ class RomaniaUtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_PASSWORD: self._password,
                 CONF_CONTRACTS: [{k: v for k, v in c.items() if k != "label"} for c in selected],
             }
+            if self._provider == PROVIDER_VODAFONE and self._vodafone:
+                data.pop(CONF_PASSWORD)
+                data[CONF_TOKENS] = self._vodafone.tokens
             if self._provider == PROVIDER_EON and self._eon:
                 data[CONF_TOKENS] = self._eon.tokens
                 data[CONF_MFA_REQUIRED] = self._mfa_required
@@ -246,6 +314,12 @@ class RomaniaUtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
+        if self._provider == PROVIDER_VODAFONE:
+            if user_input is not None:
+                result = await self._vodafone_session(user_input[CONF_SESSION], errors)
+                if result is not None:
+                    return result
+            return self._vodafone_form("reauth_vodafone", errors)
         if user_input is not None:
             self._password = user_input[CONF_PASSWORD]
             result = await self._login(errors)
@@ -261,8 +335,17 @@ class RomaniaUtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reauth_vodafone(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self.async_step_reauth_confirm(user_input)
+
     def _finish_reauth(self) -> ConfigFlowResult:
         entry = self._get_reauth_entry()
+        if self._provider == PROVIDER_VODAFONE and self._vodafone:
+            return self.async_update_reload_and_abort(
+                entry, data_updates={CONF_TOKENS: self._vodafone.tokens}
+            )
         updates: dict[str, Any] = {CONF_PASSWORD: self._password}
         if self._provider == PROVIDER_EON and self._eon:
             updates[CONF_TOKENS] = self._eon.tokens
@@ -321,9 +404,11 @@ class ContractsOptionsFlow(OptionsFlow):
                 self._available = ebloc_contract_options(await coordinator.client.get_apartments())
             elif entry.data[CONF_PROVIDER] == PROVIDER_ORANGE:
                 self._available = orange_contract_options(await coordinator.client.get_subscribers())
+            elif entry.data[CONF_PROVIDER] == PROVIDER_VODAFONE:
+                self._available = vodafone_contract_options(await coordinator.client.get_roles())
             else:
                 self._available = hidro_contract_options(await coordinator.client.get_user_setting())
-        except (EonError, HidroError, EblocError, OrangeError) as err:
+        except (EonError, HidroError, EblocError, OrangeError, VodafoneError) as err:
             _LOGGER.warning("Could not list contracts: %s", err)
             return self.async_abort(reason="cannot_connect")
         for contract in entry.data.get(CONF_CONTRACTS, []):

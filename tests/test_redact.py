@@ -64,3 +64,14 @@ def test_orange_identifiers_are_redacted() -> None:
     for key in ("msisdn", "profileId", "subscriberId", "customerNumber", "reference",
                 "profile_id", "subscriber_id"):
         assert key in r.TO_REDACT
+
+
+def test_vodafone_identifiers_are_redacted() -> None:
+    for key in ("crmBanFaId", "banId", "billNo", "billDocument", "vfSsoEmail",
+                "preferred_username", "access_token", "refresh_token", "tokens", "id", "name"):
+        assert key in r.TO_REDACT
+    raw = {"bills": [{"id": "VDF1", "billNo": "999", "billDocument": [{"url": "x"}],
+                      "financialAccount": {"id": "750000000"}}]}
+    dump = json.dumps(_redact(raw))
+    for secret in ("VDF1", "999", "750000000"):
+        assert secret not in dump, secret

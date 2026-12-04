@@ -30,6 +30,7 @@ Normalised contract dict (all keys always present):
 
 from __future__ import annotations
 
+import json
 from calendar import monthrange
 from datetime import UTC, date, datetime
 from typing import Any
@@ -843,5 +844,142 @@ def parse_orange_subscriber(raw: dict[str, Any], msisdn: str, today: date) -> di
         if owing:
             dues = [d for d in (orange_date(i.get("dueDate")) for i in unpaid) if d]
             out["next_due_date"] = min(dues) if dues else out["last_invoice_due_date"]
+    out["days_until_due"] = days_between(today, out["next_due_date"])
+    return out
+
+
+# ── Vodafone (My Vodafone web API) ───────────────────────────────────────────
+
+
+def parse_vodafone_session(text: Any) -> dict[str, str] | None:
+    """Find the website's access + refresh token in what the user pasted.
+
+    Accepts the ``baseSSO`` object ({"accessToken", "refreshToken"}), any JSON
+    that contains one (searched recursively, also inside JSON-encoded strings
+    as in ``persist:root``), or a dict that already has both.
+    """
+
+    def walk(value: Any, depth: int = 0) -> dict[str, str] | None:
+        if depth > 6:
+            return None
+        if isinstance(value, str):
+            text = value.strip()
+            if text[:1] in "{[":
+                try:
+                    return walk(json.loads(text), depth + 1)
+                except ValueError:
+                    return None
+            return None
+        if isinstance(value, dict):
+            access, refresh = value.get("accessToken"), value.get("refreshToken")
+            if isinstance(access, str) and isinstance(refresh, str) and access and refresh:
+                return {"access_token": access.strip(), "refresh_token": refresh.strip()}
+            # Prefer the website's main session when the whole store is pasted.
+            ordered = sorted(value.items(), key=lambda kv: kv[0] != "baseSSO")
+            for _key, item in ordered:
+                found = walk(item, depth + 1)
+                if found:
+                    return found
+        if isinstance(value, list):
+            for item in value:
+                found = walk(item, depth + 1)
+                if found:
+                    return found
+        return None
+
+    return walk(text)
+
+
+def vodafone_contract_options(roles: list[dict]) -> dict[str, dict[str, Any]]:
+    """Selectable customer codes (BANs) of a Vodafone login -> stored contract dict."""
+    options: dict[str, dict[str, Any]] = {}
+    for role in roles:
+        if str(role.get("entityClass") or "").upper() != "BAN":
+            continue
+        ban = role.get("ban") if isinstance(role.get("ban"), dict) else {}
+        code = str(ban.get("crmBanFaId") or "").strip()
+        if not code or code in options:
+            continue
+        status = str(ban.get("billingBanBaStatus") or "").upper()
+        if status and status not in ("O", "OPEN", "ACTIVE"):
+            continue
+        role_name = str(role.get("roleName") or "")
+        kind = "fixed" if "fixed" in role_name.lower() else "mobile"
+        product = "TV & internet" if kind == "fixed" else "Mobile"
+        options[code] = {
+            "id": code,
+            "kind": kind,
+            "product": product,
+            "name": f"Vodafone {product}",
+            "label": f"{product} ({code})",
+        }
+    return options
+
+
+def vodafone_date(value: Any) -> date | None:
+    """ISO timestamps in UTC; shifted by 3 h to land on the Romanian calendar day."""
+    if isinstance(value, str) and "T" in value:
+        try:
+            moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return to_date(value)
+        if moment.tzinfo is not None:
+            return datetime.fromtimestamp(moment.timestamp() + 3 * 3600, tz=UTC).date()
+        return moment.date()
+    return to_date(value)
+
+
+def _vf_amount(node: Any) -> float | None:
+    if isinstance(node, dict):
+        return _money(node.get("value"))
+    return _money(node)
+
+
+def parse_vodafone_bills(raw: dict[str, Any], today: date) -> dict[str, Any]:
+    """Normalise the customerBill list (newest six bills) of one customer code.
+
+    ``paymentStatus`` is not reliable (paid bills read PARTIALLY_PAID), so what
+    is still owed comes from ``leftToPay`` and the account balance.
+    """
+    out = empty_contract()
+    bills = as_list(raw.get("bills"), "content", "data")
+    if not bills:
+        return out
+    bills = sorted(bills, key=lambda b: vodafone_date(b.get("billDate")) or date.min, reverse=True)
+    newest = bills[0]
+
+    out["last_invoice_amount"] = _vf_amount(newest.get("amountDue"))
+    out["last_invoice_issue_date"] = vodafone_date(newest.get("billDate"))
+    out["last_invoice_due_date"] = vodafone_date(newest.get("paymentDueDate"))
+    number = newest.get("billNo") or newest.get("id")
+    out["last_invoice_number"] = str(number) if number else None
+
+    account = newest.get("financialAccount") if isinstance(newest.get("financialAccount"), dict) else {}
+    balances = account.get("accountBalance") if isinstance(account.get("accountBalance"), list) else []
+    balance = None
+    for item in balances:
+        if isinstance(item, dict):
+            balance = _vf_amount(item.get("amount"))
+            if balance is not None:
+                break
+
+    def left(bill: dict) -> float | None:
+        return _vf_amount(bill.get("leftToPay"))
+
+    unpaid = [b for b in bills if (left(b) or 0) > 0.009]
+    if balance is None and any(left(b) is not None for b in bills):
+        balance = round(sum(left(b) or 0 for b in bills), 2)
+    out["balance"] = balance
+    out["unpaid_invoices"] = len(unpaid)
+
+    newest_left = left(newest)
+    if newest_left is not None:
+        out["last_invoice_paid"] = newest_left <= 0.009
+    elif balance is not None:
+        out["last_invoice_paid"] = balance <= 0.009
+
+    if unpaid or (balance or 0) > 0.009:
+        dues = [d for d in (vodafone_date(b.get("paymentDueDate")) for b in unpaid) if d]
+        out["next_due_date"] = min(dues) if dues else out["last_invoice_due_date"]
     out["days_until_due"] = days_between(today, out["next_due_date"])
     return out

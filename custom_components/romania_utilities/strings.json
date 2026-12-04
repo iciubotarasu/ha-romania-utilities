@@ -7,7 +7,8 @@
           "eon": "E·ON România (Myline)",
           "hidroelectrica": "Hidroelectrica (iHidro)",
           "ebloc": "e-bloc.ro (maintenance fees)",
-          "orange": "Orange România (My Orange)"
+          "orange": "Orange România (My Orange)",
+          "vodafone": "Vodafone România (My Vodafone)"
         }
       },
       "eon": {
@@ -62,12 +63,28 @@
           "username": "E-mail or number",
           "password": "Password"
         }
+      },
+      "vodafone": {
+        "title": "Vodafone session",
+        "description": "Vodafone's login needs an SMS code and is protected against bots, so Home Assistant can't log in by itself. Instead, give it the session of the website once:\n\n1. Log in at {url} in a desktop browser.\n2. Press F12, open **Console**, paste the line below and press Enter (if Chrome asks, type `allow pasting` first):\n\n`{snippet}`\n\n3. Paste the copied text here.\n\nHome Assistant then keeps the session alive by itself. It only reads your bills. Afterwards just close the tab: don't press Log out, which may end the session Home Assistant uses too.",
+        "data": {
+          "session": "Session"
+        }
+      },
+      "reauth_vodafone": {
+        "title": "New Vodafone session",
+        "description": "Vodafone ended the saved session for {username}. Log in at {url}, run this line in the browser console (F12 → Console) and paste the result:\n\n`{snippet}`",
+        "data": {
+          "session": "Session"
+        }
       }
     },
     "error": {
       "invalid_auth": "Wrong user name or password.",
       "invalid_code": "The code was rejected or has expired.",
-      "cannot_connect": "Could not reach the provider. Try again later."
+      "cannot_connect": "Could not reach the provider. Try again later.",
+      "invalid_session": "That doesn't look like a Vodafone session. Paste exactly what the console line copied.",
+      "session_rejected": "Vodafone rejected this session. Log in on the website again and copy a fresh one."
     },
     "abort": {
       "already_configured": "This login is already configured.",
