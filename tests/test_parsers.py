@@ -366,3 +366,22 @@ def test_orange_paid_from_history_with_epoch_dates():
 def test_orange_empty_reply():
     out = p.parse_orange_subscriber({"invoice_info": None, "history": None}, "x", TODAY)
     assert out["balance"] is None and out["unpaid_invoices"] is None
+
+
+def test_orange_unpaid_count_uses_status_not_repeated_balance():
+    # Real replies repeat the account balance on every history item.
+    hist = [{"issueDate": f"2026-{m:02d}-02T00:00:00", "issuedAmount": 29.6299991607666,
+             "dueDate": None, "serviceBalanceAmount": 29.6299991607666, "msisdn": None,
+             "status": "neachitata" if m == 12 else "achitata"} for m in range(1, 13)]
+    raw = {"invoice_info": {"data": {
+               "invoiceInfo": {"lastBillIssuedAmount": 29.6299991607666,
+                               "lastBillIssueDate": "2026-12-02T00:00:00"},
+               "lastBill": {"dueDate": "2026-12-16T00:00:00"},
+               "balanceData": {"serviceBalanceAmount": 29.6299991607666}}},
+           "history": {"data": hist, "itemCount": 12}}
+    out = p.parse_orange_subscriber(raw, "FIX0001", date(2026, 12, 4))
+    assert out["unpaid_invoices"] == 1
+    assert out["balance"] == 29.63
+    assert out["last_invoice_amount"] == 29.63
+    assert out["next_due_date"] == date(2026, 12, 16)
+    assert out["days_until_due"] == 12

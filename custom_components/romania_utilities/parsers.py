@@ -753,6 +753,20 @@ def _orange_history(raw_history: Any, msisdn: str) -> list[dict]:
     return sorted(items, key=lambda i: orange_date(i.get("issueDate")) or date.min, reverse=True)
 
 
+def _orange_unpaid(item: dict) -> bool:
+    """History items carry a status ("achitata" / "neachitata"); their
+    serviceBalanceAmount is the account balance, repeated on every item."""
+    status = str(item.get("status") or "").strip().lower()
+    if status:
+        return status.startswith(("neachit", "partial", "unpaid", "restant"))
+    return (to_float(item.get("serviceBalanceAmount")) or 0) > 0.009
+
+
+def _money(value: Any) -> float | None:
+    number = to_float(value)
+    return round(number, 2) if number is not None else None
+
+
 def parse_orange_subscriber(raw: dict[str, Any], msisdn: str, today: date) -> dict[str, Any]:
     """Normalise invoiceInfo (+ invoice history) for one Orange subscription."""
     out = empty_contract()
@@ -764,9 +778,9 @@ def parse_orange_subscriber(raw: dict[str, Any], msisdn: str, today: date) -> di
     history = _orange_history(raw.get("history"), msisdn)
     newest = history[0] if history else {}
 
-    out["last_invoice_amount"] = to_float(invoice.get("lastBillIssuedAmount"))
+    out["last_invoice_amount"] = _money(invoice.get("lastBillIssuedAmount"))
     if out["last_invoice_amount"] is None:
-        out["last_invoice_amount"] = to_float(newest.get("issuedAmount"))
+        out["last_invoice_amount"] = _money(newest.get("issuedAmount"))
     out["last_invoice_issue_date"] = orange_date(invoice.get("lastBillIssueDate")) or orange_date(
         newest.get("issueDate")
     )
@@ -776,11 +790,11 @@ def parse_orange_subscriber(raw: dict[str, Any], msisdn: str, today: date) -> di
     number = last_bill.get("reference") or newest.get("reference")
     out["last_invoice_number"] = str(number) if number else None
 
-    out["balance"] = to_float(balance.get("serviceBalanceAmount"))
+    out["balance"] = _money(balance.get("serviceBalanceAmount"))
     if out["balance"] is None and newest:
-        out["balance"] = to_float(newest.get("serviceBalanceAmount"))
+        out["balance"] = _money(newest.get("serviceBalanceAmount"))
 
-    unpaid = [i for i in history if (to_float(i.get("serviceBalanceAmount")) or 0) > 0.009]
+    unpaid = [i for i in history if _orange_unpaid(i)]
     if history:
         out["unpaid_invoices"] = len(unpaid)
     elif out["balance"] is not None:
