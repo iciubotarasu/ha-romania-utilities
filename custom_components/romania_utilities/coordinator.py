@@ -220,8 +220,9 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _update_vodafone(self, today: Any) -> dict[str, Any]:
         client: VodafoneClient = self.client  # type: ignore[assignment]
         data: dict[str, Any] = {}
+        roles = await client.get_roles()
         for contract in self.contracts:
-            raw = await client.fetch_ban(contract)
+            raw = await client.fetch_ban(contract, roles)
             self.raw[contract["id"]] = raw
             data[contract["id"]] = parse_vodafone_bills(raw, today)
         self._persist_tokens(client.tokens)

@@ -66,7 +66,7 @@
       },
       "vodafone": {
         "title": "Vodafone session",
-        "description": "Vodafone's login needs an SMS code and is protected against bots, so Home Assistant can't log in by itself. Instead, give it the session of the website once:\n\n1. Log in at {url} in a desktop browser.\n2. Press F12, open **Console**, paste the line below and press Enter (if Chrome asks, type `allow pasting` first):\n\n`{snippet}`\n\n3. Paste the copied text here.\n\nHome Assistant then keeps the session alive by itself. It only reads your bills. Afterwards just close the tab: don't press Log out, which may end the session Home Assistant uses too.",
+        "description": "Vodafone's login needs an SMS code and is protected against bots, so Home Assistant can't log in by itself. Instead, give it the session of the website once:\n\n1. Log in at {url} in a desktop browser.\n2. Press F12, open **Console**, paste the line below and press Enter (if Chrome asks, type `allow pasting` first):\n\n   `{snippet}`\n\n3. Paste the copied text here.\n\nHome Assistant then keeps the session alive by itself. It only reads your bills. Afterwards just close the tab: don't press Log out, which may end the session Home Assistant uses too.",
         "data": {
           "session": "Session"
         }

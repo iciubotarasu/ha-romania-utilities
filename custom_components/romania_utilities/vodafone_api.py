@@ -5,8 +5,12 @@ Assistant never logs in itself. The user signs in on vodafone.ro and pastes the
 website's session (access + refresh token) once; from then on this client
 renews it with ``dxl-aws-sso/refresh``, which needs no cookies or captcha.
 Old refresh tokens keep working after a renewal, so the website and Home
-Assistant can each keep their own copy. Read-only: only GET requests besides
-the renewal.
+Assistant can each keep their own copy.
+
+Bills are scoped to the customer code the session has selected (``banId`` is
+ignored), so each code is selected first: that returns a short-lived token for
+it, used only for that code's bills; the main session is left as it is.
+Nothing is changed on the account.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ URL_REFRESH = f"{API_BASE}/dxl-aws-sso/refresh/shopcbuweb"
 URL_ROLES = f"{API_BASE}/dxl-identity-selector/contact-roles"
 URL_USERINFO = f"{API_BASE}/dxl-shop-cbu-customer/userinfo"
 URL_BILLS = f"{API_BASE}/dxl-ebill/api/customerBill"
+URL_SUBSCRIBERS = f"{API_BASE}/dxl-identity-selector/v2/bans/subscribers"
+URL_SELECT = f"{API_BASE}/dxl-aws-sso/api/identity/selectedidentity/shopcbuweb"
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -64,7 +70,7 @@ class VodafoneClient:
     def seconds_since_refresh(self) -> float:
         return time.time() - self._refreshed_at
 
-    def _headers(self, auth: bool = True) -> dict[str, str]:
+    def _headers(self, auth: bool = True, token: str | None = None) -> dict[str, str]:
         headers = {
             "Accept": "application/json",
             "User-Agent": USER_AGENT,
@@ -72,8 +78,8 @@ class VodafoneClient:
             "Referer": "https://www.vodafone.ro/",
             "vf-trace-transaction-id": str(uuid.uuid4()),
         }
-        if auth and self._access:
-            headers["Authorization"] = f"Bearer {self._access}"
+        if auth and (token or self._access):
+            headers["Authorization"] = f"Bearer {token or self._access}"
         return headers
 
     # ── session ──
@@ -118,16 +124,33 @@ class VodafoneClient:
 
     # ── data ──
 
-    async def _get(self, url: str, params: dict | None = None) -> Any:
+    async def _get(self, url: str, params: dict | None = None, token: str | None = None) -> Any:
+        return await self._request("GET", url, params=params, token=token)
+
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        params: dict | None = None,
+        body: Any = None,
+        token: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> Any:
         await self.ensure_fresh()
         for attempt in (1, 2):
+            headers = {**self._headers(token=token), **(extra_headers or {})}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
             try:
-                async with self._session.get(
-                    url, params=params, headers=self._headers(), timeout=self._timeout
+                async with self._session.request(
+                    method, url, params=params, json=body, headers=headers, timeout=self._timeout
                 ) as resp:
-                    if resp.status in (401, 403) and attempt == 1:
+                    if resp.status in (401, 403) and attempt == 1 and token is None:
                         await self.refresh()
                         continue
+                    if resp.status in (401, 403) and token is not None:
+                        # A customer-code token, not the saved session: retry next update.
+                        raise VodafoneError(f"Customer-code token refused for {url}")
                     if resp.status in (401, 403):
                         raise VodafoneAuthError(f"Access denied for {url}")
                     if resp.status in (204, 404):
@@ -160,6 +183,40 @@ class VodafoneClient:
                 return value.strip()
         return None
 
-    async def fetch_ban(self, contract: dict[str, Any]) -> dict[str, Any]:
+    async def _ban_token(self, code: str, roles: list[dict]) -> str | None:
+        """Select a customer code; returns an access token scoped to it."""
+        role = next(
+            (
+                r for r in roles
+                if str((r.get("ban") or {}).get("crmBanFaId") or "") == code
+                and str(r.get("entityClass") or "").upper() == "BAN"
+            ),
+            None,
+        )
+        if role is None:
+            _LOGGER.warning("Vodafone customer code %s is no longer on this login", code[-3:])
+            return None
+        subs = await self._request(
+            "POST", URL_SUBSCRIBERS, body=role, extra_headers={"x-page-limit": "20"}
+        )
+        content = subs.get("content") if isinstance(subs, dict) else None
+        if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+            return None
+        selected = await self._request("POST", URL_SELECT, body=content[0])
+        payload = selected.get("payload") if isinstance(selected, dict) else None
+        tokens = payload.get("tokens") if isinstance(payload, dict) else None
+        token = tokens.get("accessToken") if isinstance(tokens, dict) else None
+        return token if isinstance(token, str) and token else None
+
+    async def fetch_ban(
+        self, contract: dict[str, Any], roles: list[dict] | None = None
+    ) -> dict[str, Any]:
         """Raw bills (newest six) of one customer code."""
-        return {"bills": await self._get(URL_BILLS, {"banId": str(contract["id"])})}
+        code = str(contract["id"])
+        if roles is None:
+            roles = await self.get_roles()
+        token = await self._ban_token(code, roles)
+        if token is None:
+            raise VodafoneError("Could not select the customer code")
+        bills = await self._get(URL_BILLS, {"banId": code}, token=token)
+        return {"bills": bills}
