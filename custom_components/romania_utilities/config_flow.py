@@ -37,11 +37,18 @@ from .const import (
     PROVIDER_EON,
     PROVIDER_HIDRO,
     PROVIDER_NAMES,
+    PROVIDER_ORANGE,
 )
 from .ebloc_api import EblocAuthError, EblocClient, EblocError
 from .eon_api import EonAuthError, EonClient, EonError, EonMfaRequired
 from .hidro_api import HidroAuthError, HidroClient, HidroError
-from .parsers import ebloc_contract_options, eon_contract_options, hidro_contract_options
+from .orange_api import OrangeAuthError, OrangeClient, OrangeError
+from .parsers import (
+    ebloc_contract_options,
+    eon_contract_options,
+    hidro_contract_options,
+    orange_contract_options,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,7 +79,7 @@ class RomaniaUtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_show_menu(
-            step_id="user", menu_options=[PROVIDER_EON, PROVIDER_HIDRO, PROVIDER_EBLOC]
+            step_id="user", menu_options=[PROVIDER_EON, PROVIDER_HIDRO, PROVIDER_EBLOC, PROVIDER_ORANGE]
         )
 
     async def async_step_eon(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -88,6 +95,10 @@ class RomaniaUtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_ebloc(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         self._provider = PROVIDER_EBLOC
         return await self._credentials_step(PROVIDER_EBLOC, user_input)
+
+    async def async_step_orange(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        self._provider = PROVIDER_ORANGE
+        return await self._credentials_step(PROVIDER_ORANGE, user_input)
 
     async def _credentials_step(
         self, step_id: str, user_input: dict[str, Any] | None
@@ -139,13 +150,18 @@ class RomaniaUtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
                 await ebloc.login()
                 self._available = ebloc_contract_options(await ebloc.get_apartments())
                 return await self._after_contracts_known()
+            if self._provider == PROVIDER_ORANGE:
+                orange = OrangeClient(session, self._username, self._password)
+                await orange.login()
+                self._available = orange_contract_options(await orange.get_subscribers())
+                return await self._after_contracts_known()
             client = HidroClient(session, self._username, self._password)
             await client.login()
             self._available = hidro_contract_options(await client.get_user_setting())
             return await self._after_contracts_known()
-        except (EonAuthError, HidroAuthError, EblocAuthError):
+        except (EonAuthError, HidroAuthError, EblocAuthError, OrangeAuthError):
             errors["base"] = "invalid_auth"
-        except (EonError, HidroError, EblocError) as err:
+        except (EonError, HidroError, EblocError, OrangeError) as err:
             _LOGGER.warning("Login to %s failed: %s", self._provider, err)
             errors["base"] = "cannot_connect"
         return None
@@ -303,9 +319,11 @@ class ContractsOptionsFlow(OptionsFlow):
                 )
             elif entry.data[CONF_PROVIDER] == PROVIDER_EBLOC:
                 self._available = ebloc_contract_options(await coordinator.client.get_apartments())
+            elif entry.data[CONF_PROVIDER] == PROVIDER_ORANGE:
+                self._available = orange_contract_options(await coordinator.client.get_subscribers())
             else:
                 self._available = hidro_contract_options(await coordinator.client.get_user_setting())
-        except (EonError, HidroError, EblocError) as err:
+        except (EonError, HidroError, EblocError, OrangeError) as err:
             _LOGGER.warning("Could not list contracts: %s", err)
             return self.async_abort(reason="cannot_connect")
         for contract in entry.data.get(CONF_CONTRACTS, []):

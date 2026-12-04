@@ -1,4 +1,4 @@
-"""Romania Utilities: E·ON România and Hidroelectrica bills for Home Assistant."""
+"""Romania Utilities: E·ON, Hidroelectrica, e-bloc and Orange bills for Home Assistant."""
 
 from __future__ import annotations
 

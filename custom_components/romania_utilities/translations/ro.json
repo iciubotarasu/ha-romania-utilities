@@ -6,7 +6,8 @@
         "menu_options": {
           "eon": "E·ON România (Myline)",
           "hidroelectrica": "Hidroelectrica (iHidro)",
-          "ebloc": "e-bloc.ro (întreținere)"
+          "ebloc": "e-bloc.ro (întreținere)",
+          "orange": "Orange România (My Orange)"
         }
       },
       "eon": {
@@ -51,6 +52,14 @@
         "title": "Autentificare din nou",
         "description": "{provider} a respins autentificarea salvată pentru {username}. Introdu din nou parola.",
         "data": {
+          "password": "Parolă"
+        }
+      },
+      "orange": {
+        "title": "Autentificare Orange",
+        "description": "Folosește același e-mail (sau număr) și aceeași parolă ca în aplicația My Orange.",
+        "data": {
+          "username": "E-mail sau număr",
           "password": "Parolă"
         }
       }

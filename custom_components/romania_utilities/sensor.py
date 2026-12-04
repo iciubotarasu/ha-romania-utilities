@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import UtilitiesConfigEntry
-from .const import CURRENCY, PROVIDER_EBLOC, PROVIDER_HIDRO
+from .const import BILLING_ONLY_PROVIDERS, CURRENCY, PROVIDER_EBLOC, PROVIDER_HIDRO
 from .entity import UtilitiesEntity
 
 
@@ -135,6 +135,13 @@ SENSORS: tuple[UtilitiesSensorDescription, ...] = (
 )
 
 
+# The only sensors that make sense for providers without meters (telecom).
+BILL_KEYS = frozenset(
+    {"balance", "last_invoice_amount", "last_invoice_issue_date", "last_invoice_due_date",
+     "next_due_date", "days_until_due", "unpaid_invoices"}
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: UtilitiesConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -147,6 +154,8 @@ async def async_setup_entry(
             if description.only_providers and coordinator.provider not in description.only_providers:
                 continue
             if coordinator.provider in description.skip_providers:
+                continue
+            if coordinator.provider in BILLING_ONLY_PROVIDERS and description.key not in BILL_KEYS:
                 continue
             if description.only_if_present and (
                 values.get(description.value_key) is None

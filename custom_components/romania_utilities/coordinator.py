@@ -29,12 +29,19 @@ from .const import (
     EVENT_AUTH_FAILED,
     PROVIDER_EBLOC,
     PROVIDER_EON,
+    PROVIDER_ORANGE,
     UPDATE_INTERVAL,
 )
 from .ebloc_api import EblocAuthError, EblocClient, EblocError
 from .eon_api import REFRESH_MARGIN, EonAuthError, EonClient, EonError
 from .hidro_api import HidroAuthError, HidroClient, HidroError
-from .parsers import parse_ebloc_apartment, parse_eon_contract, parse_hidro_account
+from .orange_api import OrangeAuthError, OrangeClient, OrangeError
+from .parsers import (
+    parse_ebloc_apartment,
+    parse_eon_contract,
+    parse_hidro_account,
+    parse_orange_subscriber,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,7 +67,7 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.provider == PROVIDER_EON:
             # Own cookie jar: renewing the session needs E·ON's cookies, which are
             # saved with the tokens so a restart can still renew it.
-            self.client: EonClient | HidroClient | EblocClient = EonClient(
+            self.client: EonClient | HidroClient | EblocClient | OrangeClient = EonClient(
                 async_create_clientsession(hass, cookie_jar=CookieJar()),
                 entry.data[CONF_USERNAME],
                 entry.data[CONF_PASSWORD],
@@ -72,6 +79,10 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 async_create_clientsession(hass, cookie_jar=CookieJar()),
                 entry.data[CONF_USERNAME],
                 entry.data[CONF_PASSWORD],
+            )
+        elif self.provider == PROVIDER_ORANGE:
+            self.client = OrangeClient(
+                session, entry.data[CONF_USERNAME], entry.data[CONF_PASSWORD]
             )
         else:
             self.client = HidroClient(
@@ -147,12 +158,14 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 data = await self._update_eon(today)
             elif self.provider == PROVIDER_EBLOC:
                 data = await self._update_ebloc(today)
+            elif self.provider == PROVIDER_ORANGE:
+                data = await self._update_orange(today)
             else:
                 data = await self._update_hidro(today)
-        except (EonAuthError, HidroAuthError, EblocAuthError) as err:
+        except (EonAuthError, HidroAuthError, EblocAuthError, OrangeAuthError) as err:
             self._auth_failure(err)
             raise ConfigEntryAuthFailed(str(err)) from err
-        except (EonError, HidroError, EblocError) as err:
+        except (EonError, HidroError, EblocError, OrangeError) as err:
             raise UpdateFailed(str(err)) from err
         return data
 
@@ -183,6 +196,15 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raw = await client.fetch_apartment(contract["asoc"], contract["id_ap"])
             self.raw[contract["id"]] = raw
             data[contract["id"]] = parse_ebloc_apartment(raw, today)
+        return data
+
+    async def _update_orange(self, today: Any) -> dict[str, Any]:
+        client: OrangeClient = self.client  # type: ignore[assignment]
+        data: dict[str, Any] = {}
+        for contract in self.contracts:
+            raw = await client.fetch_subscriber(contract)
+            self.raw[contract["id"]] = raw
+            data[contract["id"]] = parse_orange_subscriber(raw, contract["id"], today)
         return data
 
     def _persist_tokens(self, tokens: dict[str, Any]) -> None:

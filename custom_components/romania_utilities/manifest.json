@@ -1,6 +1,6 @@
 {
   "domain": "romania_utilities",
-  "name": "Romania Utilities (E·ON, Hidroelectrica, e-bloc)",
+  "name": "Romania Utilities (E·ON, Hidroelectrica, e-bloc, Orange)",
   "categories": [
     "local_services",
     "energy.meters_monitoring"
@@ -18,5 +18,5 @@
     "custom_components.romania_utilities"
   ],
   "requirements": [],
-  "version": "0.2.6"
+  "version": "0.3.0"
 }

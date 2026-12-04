@@ -58,3 +58,9 @@ def test_no_contract_number_left_in_dump():
                        "raw": _redact(r.anonymise_contract_keys(raw, CONTRACTS))})
     for secret in ("002100000004", "8000000001", "11_7", "RO1", '"A1"'):
         assert secret not in dump, secret
+
+
+def test_orange_identifiers_are_redacted() -> None:
+    for key in ("msisdn", "profileId", "subscriberId", "customerNumber", "reference",
+                "profile_id", "subscriber_id"):
+        assert key in r.TO_REDACT

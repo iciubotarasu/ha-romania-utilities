@@ -31,7 +31,7 @@ Normalised contract dict (all keys always present):
 from __future__ import annotations
 
 from calendar import monthrange
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 NORMALISED_KEYS = (
@@ -698,4 +698,100 @@ def parse_ebloc_apartment(raw: dict[str, Any], today: date) -> dict[str, Any]:
         values = [m["consumption"] for m in meters if m["consumption"] is not None]
         if values:
             out["consumption_last_month"] = round(sum(values), 3)
+    return out
+
+
+# ── Orange (My Orange mobile-app API) ────────────────────────────────────────
+
+ORANGE_PREPAY = ("PREPAY", "PREPAID")
+
+
+def orange_billable(subscriber: dict) -> bool:
+    """Active post-paid subscriptions (mobile, internet, TV); prepaid cards have no invoice."""
+    if str(subscriber.get("status") or "").upper() != "ACTIVE":
+        return False
+    kind = str(subscriber.get("subscriberType") or "").upper()
+    return not any(p in kind for p in ORANGE_PREPAY)
+
+
+def orange_contract_options(subscribers: list[dict]) -> dict[str, dict[str, Any]]:
+    """Selectable Orange subscriptions: MSISDN -> stored contract dict (+ ``label``)."""
+    options: dict[str, dict[str, Any]] = {}
+    for item in subscribers:
+        msisdn = str(item.get("msisdn") or "").strip()
+        if not msisdn or not orange_billable(item):
+            continue
+        name = first(item, "subscriptionName", "commercialName", "offerName",
+                     "subscriberTypeDisplayName") or "Orange"
+        options[msisdn] = {
+            "id": msisdn,
+            "msisdn": msisdn,
+            "profile_id": str(item.get("profileId") or "") or None,
+            "subscriber_id": str(item.get("subscriberId") or "") or None,
+            "kind": str(item.get("subscriberType") or "") or None,
+            "product": str(name),
+            "label": f"{name} ({msisdn})",
+        }
+    return options
+
+
+def orange_date(value: Any) -> date | None:
+    """Orange dates: text, or epoch milliseconds (as the app's JSON often uses)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 10**11:
+        # Romanian local midnight is 21:00/22:00 UTC the day before; shifting by
+        # 3 h lands on the right calendar day without a time-zone database.
+        return datetime.fromtimestamp(value / 1000 + 3 * 3600, tz=UTC).date()
+    if isinstance(value, str) and value.isdigit() and len(value) >= 12:
+        return orange_date(int(value))
+    return to_date(value)
+
+
+def _orange_history(raw_history: Any, msisdn: str) -> list[dict]:
+    items = as_list(raw_history, "data")
+    own = [i for i in items if str(i.get("msisdn") or "") == msisdn]
+    items = own or items
+    return sorted(items, key=lambda i: orange_date(i.get("issueDate")) or date.min, reverse=True)
+
+
+def parse_orange_subscriber(raw: dict[str, Any], msisdn: str, today: date) -> dict[str, Any]:
+    """Normalise invoiceInfo (+ invoice history) for one Orange subscription."""
+    out = empty_contract()
+    info = raw.get("invoice_info")
+    data = info.get("data") if isinstance(info, dict) and isinstance(info.get("data"), dict) else {}
+    invoice = data.get("invoiceInfo") if isinstance(data.get("invoiceInfo"), dict) else {}
+    last_bill = data.get("lastBill") if isinstance(data.get("lastBill"), dict) else {}
+    balance = data.get("balanceData") if isinstance(data.get("balanceData"), dict) else {}
+    history = _orange_history(raw.get("history"), msisdn)
+    newest = history[0] if history else {}
+
+    out["last_invoice_amount"] = to_float(invoice.get("lastBillIssuedAmount"))
+    if out["last_invoice_amount"] is None:
+        out["last_invoice_amount"] = to_float(newest.get("issuedAmount"))
+    out["last_invoice_issue_date"] = orange_date(invoice.get("lastBillIssueDate")) or orange_date(
+        newest.get("issueDate")
+    )
+    out["last_invoice_due_date"] = orange_date(last_bill.get("dueDate")) or orange_date(
+        newest.get("dueDate")
+    )
+    number = last_bill.get("reference") or newest.get("reference")
+    out["last_invoice_number"] = str(number) if number else None
+
+    out["balance"] = to_float(balance.get("serviceBalanceAmount"))
+    if out["balance"] is None and newest:
+        out["balance"] = to_float(newest.get("serviceBalanceAmount"))
+
+    unpaid = [i for i in history if (to_float(i.get("serviceBalanceAmount")) or 0) > 0.009]
+    if history:
+        out["unpaid_invoices"] = len(unpaid)
+    elif out["balance"] is not None:
+        out["unpaid_invoices"] = 1 if out["balance"] > 0.009 else 0
+
+    if out["balance"] is not None:
+        owing = out["balance"] > 0.009
+        if out["last_invoice_amount"] is not None:
+            out["last_invoice_paid"] = not owing
+        if owing:
+            dues = [d for d in (orange_date(i.get("dueDate")) for i in unpaid) if d]
+            out["next_due_date"] = min(dues) if dues else out["last_invoice_due_date"]
+    out["days_until_due"] = days_between(today, out["next_due_date"])
     return out

@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import UtilitiesConfigEntry
-from .const import PROVIDER_EBLOC
+from .const import BILLING_ONLY_PROVIDERS, PROVIDER_EBLOC
 from .entity import UtilitiesEntity
 
 
@@ -17,7 +17,8 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     entities: list[BinarySensorEntity] = []
     for contract in coordinator.contracts:
-        entities.append(ReadingWindowOpen(coordinator, contract, "reading_window_open"))
+        if coordinator.provider not in BILLING_ONLY_PROVIDERS:
+            entities.append(ReadingWindowOpen(coordinator, contract, "reading_window_open"))
         entities.append(InvoiceOverdue(coordinator, contract, "invoice_overdue"))
         if coordinator.provider == PROVIDER_EBLOC:
             entities.append(IndexSubmitted(coordinator, contract, "index_submitted"))

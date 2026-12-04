@@ -6,7 +6,8 @@
         "menu_options": {
           "eon": "E·ON România (Myline)",
           "hidroelectrica": "Hidroelectrica (iHidro)",
-          "ebloc": "e-bloc.ro (maintenance fees)"
+          "ebloc": "e-bloc.ro (maintenance fees)",
+          "orange": "Orange România (My Orange)"
         }
       },
       "eon": {
@@ -51,6 +52,14 @@
         "title": "Log in again",
         "description": "{provider} rejected the saved login for {username}. Enter the password again.",
         "data": {
+          "password": "Password"
+        }
+      },
+      "orange": {
+        "title": "Orange login",
+        "description": "Use the same e-mail (or number) and password as in the My Orange app.",
+        "data": {
+          "username": "E-mail or number",
           "password": "Password"
         }
       }

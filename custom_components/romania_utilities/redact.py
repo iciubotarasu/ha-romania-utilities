@@ -95,6 +95,16 @@ TO_REDACT = {
     "distCustomerId",
     "distContract",
     "exbel",
+    # Orange phone numbers, subscriber, customer and invoice identifiers
+    "msisdn",
+    "profile_id",
+    "profileId",
+    "subscriber_id",
+    "subscriberId",
+    "customerNumber",
+    "customerId",
+    "reference",
+    "billingAccountId",
     # e-bloc apartment and meter identifiers
     "ap",
     "id_contor",

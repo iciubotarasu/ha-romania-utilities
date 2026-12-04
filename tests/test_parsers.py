@@ -295,3 +295,74 @@ def test_ebloc_contract_options():
     opts = p.ebloc_contract_options([{"asoc": "11", "id_ap": "7", "titlu": "Ap. 3", "asoc_name": "Bloc A"}])
     assert opts["11_7"]["name"] == "e-bloc Ap. 3"
     assert opts["11_7"]["label"] == "Bloc A · Ap. 3"
+
+
+# ── Orange ──
+
+ORANGE_SUBSCRIBERS = [
+    {"msisdn": "0740000001", "status": "ACTIVE", "subscriberType": "POSTPAY",
+     "subscriptionName": "Abonament Fun", "profileId": "P1", "subscriberId": "S1"},
+    {"msisdn": "0740000002", "status": "ACTIVE", "subscriberType": "PREPAY",
+     "profileId": "P2", "subscriberId": "S2"},
+    {"msisdn": "0740000003", "status": "INACTIVE", "subscriberType": "POSTPAY"},
+    {"msisdn": "FIX0001", "status": "ACTIVE", "subscriberType": "FIXED_INTERNET",
+     "commercialName": "Internet Fibra", "profileId": "P1", "subscriberId": "S4"},
+]
+
+
+def test_orange_contract_options_keep_billable_postpaid_only():
+    options = p.orange_contract_options(ORANGE_SUBSCRIBERS)
+    assert list(options) == ["0740000001", "FIX0001"]
+    assert options["0740000001"]["profile_id"] == "P1"
+    assert options["0740000001"]["subscriber_id"] == "S1"
+    assert options["FIX0001"]["label"] == "Internet Fibra (FIX0001)"
+
+
+def test_orange_unpaid_invoice():
+    raw = {
+        "invoice_info": {"data": {
+            "customerNumber": "C1",
+            "invoiceInfo": {"lastBillIssuedAmount": "61,50", "lastBillIssueDate": "2026-11-03"},
+            "lastBill": {"dueDate": "2026-11-23", "reference": "INV-9"},
+            "balanceData": {"serviceBalanceAmount": 61.5},
+        }},
+        "history": {"data": [
+            {"msisdn": "0740000001", "reference": "INV-9", "issuedAmount": 61.5,
+             "issueDate": "2026-11-03", "dueDate": "2026-11-23", "serviceBalanceAmount": 61.5},
+            {"msisdn": "0740000001", "reference": "INV-8", "issuedAmount": 60.0,
+             "issueDate": "2026-10-03", "dueDate": "2026-10-23", "serviceBalanceAmount": 0},
+            {"msisdn": "0749999999", "reference": "OTHER", "issueDate": "2026-11-04",
+             "serviceBalanceAmount": 10},
+        ]},
+    }
+    out = p.parse_orange_subscriber(raw, "0740000001", TODAY)
+    assert out["last_invoice_amount"] == 61.5
+    assert out["last_invoice_issue_date"] == date(2026, 11, 3)
+    assert out["last_invoice_due_date"] == date(2026, 11, 23)
+    assert out["last_invoice_number"] == "INV-9"
+    assert out["balance"] == 61.5
+    assert out["unpaid_invoices"] == 1
+    assert out["last_invoice_paid"] is False
+    assert out["next_due_date"] == date(2026, 11, 23)
+    assert out["days_until_due"] == 10
+
+
+def test_orange_paid_from_history_with_epoch_dates():
+    # 2026-10-03 00:00 and 2026-10-23 00:00 Europe/Bucharest, in epoch ms.
+    raw = {"invoice_info": {"data": {"balanceData": {"serviceBalanceAmount": "0"}}},
+           "history": {"data": [{"reference": "INV-8", "issuedAmount": "60",
+                                 "issueDate": 1790978400000, "dueDate": 1792706400000,
+                                 "serviceBalanceAmount": 0}]}}
+    out = p.parse_orange_subscriber(raw, "0740000001", TODAY)
+    assert out["last_invoice_amount"] == 60.0
+    assert out["last_invoice_issue_date"] == date(2026, 10, 3)
+    assert out["last_invoice_due_date"] == date(2026, 10, 23)
+    assert out["balance"] == 0.0
+    assert out["unpaid_invoices"] == 0
+    assert out["last_invoice_paid"] is True
+    assert out["next_due_date"] is None
+
+
+def test_orange_empty_reply():
+    out = p.parse_orange_subscriber({"invoice_info": None, "history": None}, "x", TODAY)
+    assert out["balance"] is None and out["unpaid_invoices"] is None

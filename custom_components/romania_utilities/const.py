@@ -16,17 +16,23 @@ CONF_MFA_CODE: Final = "code"
 PROVIDER_EON: Final = "eon"
 PROVIDER_HIDRO: Final = "hidroelectrica"
 PROVIDER_EBLOC: Final = "ebloc"
+PROVIDER_ORANGE: Final = "orange"
+
+# Providers that only bill (no meters, consumption or reading window).
+BILLING_ONLY_PROVIDERS: Final = (PROVIDER_ORANGE,)
 
 PROVIDER_NAMES: Final = {
     PROVIDER_EON: "E·ON România",
     PROVIDER_HIDRO: "Hidroelectrica",
     PROVIDER_EBLOC: "e-bloc",
+    PROVIDER_ORANGE: "Orange România",
 }
 
 PROVIDER_URLS: Final = {
     PROVIDER_EON: "https://www.eon.ro/myline",
     PROVIDER_HIDRO: "https://ihidro.ro/portal/",
     PROVIDER_EBLOC: "https://www.e-bloc.ro/",
+    PROVIDER_ORANGE: "https://www.orange.ro/myaccount/",
 }
 
 UPDATE_INTERVAL: Final = timedelta(hours=6)
