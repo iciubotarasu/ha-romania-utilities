@@ -722,14 +722,18 @@ def parse_ebloc_apartment(raw: dict[str, Any], today: date) -> dict[str, Any]:
         if str(row.get("id_contor") or "0") == "0":
             continue
         new, old = to_float(row.get("index_nou")), to_float(row.get("index_vechi"))
+        # Until this month's index is submitted, index_nou is empty: show the
+        # last recorded index (index_vechi) instead of nothing.
+        index = new if new is not None else old
         meters.append(
             {
                 "id": str(row["id_contor"]),
                 "title": str(row.get("titlu") or f"Meter {row['id_contor']}"),
-                "index": round(new / 1000, 3) if new is not None else None,
+                "index": round(index / 1000, 3) if index is not None else None,
                 "consumption": round((new - old) / 1000, 3)
                 if new is not None and old is not None and new >= old else None,
-                "reading_date": to_date(row.get("data")),
+                "reading_date": to_date(row.get("data")) if new is not None else None,
+                "submitted": new is not None,
             }
         )
     out["meters"] = meters

@@ -274,10 +274,21 @@ def test_ebloc_apartment_normalised():
     assert out["reading_window_open"] is False
     assert out["index_submitted"] is True
     assert out["meters"] == [{"id": "900", "title": "AR 1", "index": 1234.204,
-                              "consumption": 0.204, "reading_date": date(2026, 11, 3)}]
+                              "consumption": 0.204, "reading_date": date(2026, 11, 3),
+                              "submitted": True}]
     assert out["last_index"] == 1234.204
     assert out["consumption_last_month"] == 0.204
     assert out["consumption_unit"] == "m³"
+
+
+def test_ebloc_index_not_submitted_shows_last_index():
+    meters = {"2": {"status": "ok", "id_contor": "900", "titlu": "AR 1", "index_vechi": "30938",
+                    "index_nou": "", "data": "2026-12-08"}}
+    out = p.parse_ebloc_apartment({**EBLOC_RAW, "meters": meters}, TODAY)
+    assert out["meters"] == [{"id": "900", "title": "AR 1", "index": 30.938, "consumption": None,
+                              "reading_date": None, "submitted": False}]
+    assert out["last_index"] == 30.938
+    assert out["consumption_last_month"] is None
 
 
 def test_ebloc_paid_and_open_window():

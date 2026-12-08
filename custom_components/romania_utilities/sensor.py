@@ -342,4 +342,7 @@ class EblocMeterSensor(UtilitiesEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         reading = self._meter().get("reading_date")
-        return {"reading_date": reading.isoformat() if reading else None}
+        return {
+            "reading_date": reading.isoformat() if reading else None,
+            "submitted_this_month": self._meter().get("submitted"),
+        }
