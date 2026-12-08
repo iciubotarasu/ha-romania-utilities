@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover - older cores
 _LOGGER = logging.getLogger(__name__)
 
 KINDS = {"cold": "apă rece", "hot": "apă caldă"}
-RECENT_MONTHS = 3  # months re-read on a normal update
+RECENT_MONTHS = 6  # months re-read on a normal update (context for skipped months)
 
 
 def statistic_id(contract: dict[str, Any], kind: str) -> str:

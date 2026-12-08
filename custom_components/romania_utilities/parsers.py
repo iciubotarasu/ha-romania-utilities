@@ -658,54 +658,59 @@ def ebloc_monthly_water(months: Any, meters_by_month: dict[str, Any]) -> list[di
     """Cold and hot water used per reading month, oldest first, in m³.
 
     ``months`` is AjaxGetIndexLuni, ``meters_by_month`` maps a month ("2026-09")
-    to its AjaxGetIndexContoare reply. A month counts only once at least one
-    meter has a submitted index; a meter's consumption is index_nou - index_vechi
-    (indexes are in litres), which also survives a replaced meter.
+    to its AjaxGetIndexContoare reply. Indexes are in litres. A month is dated
+    at the end of its reading window (the replies' own "data" is today's
+    date). Water used is the rise of each meter's index since its last
+    submitted reading, so a month without a submission is counted in the next
+    one; a meter whose index went down (replaced) counts index_nou -
+    index_vechi. Months without any submitted index are left out.
     """
     windows = {
         str(row.get("luna")): to_date(row.get("citiri_contoare_sfarsit"))
         for row in _ebloc_rows(months)
         if row.get("luna")
     }
+    ordered = sorted(
+        (m for m in meters_by_month if windows.get(m)), key=lambda m: windows[m]
+    )
+    last: dict[str, float] = {}
+    kinds: dict[str, str] = {}
     out: list[dict[str, Any]] = []
-    for month, reply in meters_by_month.items():
+    for month in ordered:
         used = {"cold": 0.0, "hot": 0.0}
-        index = {"cold": 0.0, "hot": 0.0}
         found = {"cold": False, "hot": False}
-        reading_dates: list[date] = []
-        for row in _ebloc_rows(reply):
-            if str(row.get("id_contor") or "0") == "0":
-                continue
+        for row in _ebloc_rows(meters_by_month[month]):
+            meter = str(row.get("id_contor") or "0")
             kind = _ebloc_water_kind(row)
-            new, old = to_float(row.get("index_nou")), to_float(row.get("index_vechi"))
-            if kind is None or new is None or old is None or new < old:
+            if meter == "0" or kind is None:
                 continue
-            used[kind] += (new - old) / 1000
-            index[kind] += new / 1000
+            kinds[meter] = kind
+            new, old = to_float(row.get("index_nou")), to_float(row.get("index_vechi"))
+            if new is None:
+                continue
+            previous = last.get(meter, old)
+            if previous is not None and new >= previous:
+                delta = new - previous
+            elif old is not None and new >= old:
+                delta = new - old
+            else:
+                delta = 0.0
+            used[kind] += delta / 1000
             found[kind] = True
-            when = to_date(row.get("data"))
-            if when:
-                reading_dates.append(when)
+            last[meter] = new
         if not (found["cold"] or found["hot"]):
             continue
-        when = max(reading_dates) if reading_dates else windows.get(month)
-        if when is None:
-            continue
+        totals = {"cold": 0.0, "hot": 0.0}
+        for meter, value in last.items():
+            totals[kinds[meter]] += value / 1000
         out.append(
             {
                 "month": month,
-                "date": when,
-                **{
-                    f"{kind}_used": round(used[kind], 3) if found[kind] else None
-                    for kind in ("cold", "hot")
-                },
-                **{
-                    f"{kind}_index": round(index[kind], 3) if found[kind] else None
-                    for kind in ("cold", "hot")
-                },
+                "date": windows[month],
+                **{f"{k}_used": round(used[k], 3) if found[k] else None for k in used},
+                **{f"{k}_index": round(totals[k], 3) if found[k] else None for k in used},
             }
         )
-    out.sort(key=lambda r: r["date"])
     return out
 
 
