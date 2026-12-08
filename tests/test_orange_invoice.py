@@ -188,3 +188,13 @@ def test_orange_service_and_account_owner():
     assert [p.orange_service(c) for c in contracts] == [None, "tv", "internet"]
     assert p.orange_account_contract(contracts) == "230000000001"
     assert p.orange_account_contract(contracts[:1]) == "0740000001"
+
+
+def test_exchange_rate_drift_is_not_a_reduced_discount():
+    before = p.parse_orange_invoice_text(FIXED_TEXT)
+    drift = p.parse_orange_invoice_text(FIXED_TEXT.replace("-55,11", "-55,02"))
+    assert p.orange_invoice_values(drift, before, "internet")["discounts_reduced"] == []
+    halved = p.parse_orange_invoice_text(FIXED_TEXT.replace("-55,11", "-27,55"))
+    values = p.orange_invoice_values(halved, before, "internet")
+    assert values["discounts_reduced"] == ["Reducere abonament Fibra"]
+    assert values["discounts_changed"] is True

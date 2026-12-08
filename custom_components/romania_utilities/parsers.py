@@ -942,6 +942,7 @@ _CONSUMPTION_ROW = re.compile(
     rf"^(?P<name>\D.*?)\s+(?P<included>{_CONSUMPTION_VALUE})\s+(?P<available>{_CONSUMPTION_VALUE})"
     rf"\s+(?P<used>{_CONSUMPTION_VALUE})\s+(?P<carried>{_CONSUMPTION_VALUE})$"
 )
+DISCOUNT_TOLERANCE = 0.05  # a discount must shrink by more than 5% to count as reduced
 ORANGE_TV_WORDS = ("tv", "hbo", "stb", "cam ci", "cablu", "televiz")
 ORANGE_INTERNET_WORDS = ("fibra", "internet", "ip fix", "broadband")
 
@@ -1150,8 +1151,10 @@ def orange_invoice_values(
 
         now, before = discounts(invoice), discounts(previous)
         values["discounts_removed"] = sorted(n for n in before if n not in now)
+        # Discounts are priced in euro: ignore the few bani the exchange rate moves them.
         values["discounts_reduced"] = sorted(
-            n for n in before if n in now and abs(now[n]) + 0.009 < abs(before[n])
+            n for n in before
+            if n in now and abs(now[n]) < abs(before[n]) * (1 - DISCOUNT_TOLERANCE) - 0.01
         )
         values["discounts_added"] = sorted(n for n in now if n not in before)
         values["discounts_previous"] = _with_vat(sum(before.values()), rate)
