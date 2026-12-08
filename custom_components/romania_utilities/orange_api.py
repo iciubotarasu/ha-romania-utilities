@@ -256,9 +256,12 @@ class OrangeClient:
                         continue
                     if resp.status != 200:
                         raise OrangeError(f"Invoice PDF: HTTP {resp.status}")
-                    body = await resp.content.read(PDF_MAX_BYTES + 1)
-                    if len(body) > PDF_MAX_BYTES:
-                        raise OrangeError("Invoice PDF larger than expected")
+                    data = bytearray()
+                    async for chunk in resp.content.iter_chunked(64 * 1024):
+                        data.extend(chunk)
+                        if len(data) > PDF_MAX_BYTES:
+                            raise OrangeError("Invoice PDF larger than expected")
+                    body = bytes(data)
                     if not body.startswith(b"%PDF"):
                         kind = resp.headers.get("Content-Type", "?")
                         raise OrangeError(f"Invoice PDF: unexpected reply ({kind})")
