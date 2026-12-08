@@ -108,6 +108,8 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Orange: parsed invoice PDFs by reference, kept in memory only (an
         # invoice never changes once issued, so each one is downloaded once).
         self._invoices: dict[str, dict[str, Any]] = {}
+        self._invoice_download_running = False
+        self._invoice_failures: dict[str, str] = {}
         # Set on the first rejected login. From then on nothing contacts the
         # provider again (no repeated logins with a rejected password) until the
         # user re-authenticates, which reloads the entry with a new coordinator.
@@ -236,8 +238,43 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raw = await client.fetch_subscriber(contract)
             self.raw[contract["id"]] = raw
             data[contract["id"]] = parse_orange_subscriber(raw, contract["id"], today)
-        await self._orange_invoice_details(client, data)
+        missing = await self._orange_invoice_details(data)
+        if missing and self.data is None:
+            # At setup the PDFs are fetched in the background so Home Assistant
+            # starts fast; a refresh picks the parsed invoices up once they are in.
+            if not self._invoice_download_running:
+                self._invoice_download_running = True
+                self.config_entry.async_create_background_task(
+                    self.hass, self._download_invoices(client, missing), "orange invoice PDFs"
+                )
+        elif missing:
+            # Later updates read a new invoice before publishing it, so the
+            # sensors (and notifications) never show it without its details.
+            failed: dict[str, str] = {}
+            for reference, customer in missing.items():
+                await self._orange_invoice(client, reference, customer, failed)
+            self._invoice_failures = failed
+            if failed:
+                _LOGGER.debug("Orange invoice PDFs not read: %s", failed)
+            await self._orange_invoice_details(data)
         return data
+
+    async def _download_invoices(self, client: OrangeClient, missing: dict[str, str]) -> None:
+        failed: dict[str, str] = {}
+        added = False
+        try:
+            for reference, customer in missing.items():
+                if await self._orange_invoice(client, reference, customer, failed):
+                    added = True
+        except OrangeAuthError as err:
+            _LOGGER.debug("Orange invoice PDFs: login rejected: %s", err)
+        finally:
+            self._invoice_download_running = False
+        self._invoice_failures = failed
+        if failed:
+            _LOGGER.debug("Orange invoice PDFs not read: %s", failed)
+        if added:
+            await self.async_request_refresh()
 
     async def _orange_invoice(
         self, client: OrangeClient, reference: str | None, customer: str, failed: dict[str, str]
@@ -267,9 +304,15 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._invoices[reference] = parsed
         return parsed
 
-    async def _orange_invoice_details(self, client: OrangeClient, data: dict[str, Any]) -> None:
-        """Line items, discounts, account summary and consumption from the invoice PDFs."""
-        failed: dict[str, str] = {}
+    async def _orange_invoice_details(self, data: dict[str, Any]) -> dict[str, str]:
+        """Line items, discounts, account summary and consumption from the parsed PDFs.
+
+        Uses the invoices already parsed; returns the ones still to download
+        (reference -> customer number). Failed downloads are retried on the
+        next scheduled update.
+        """
+        failed = self._invoice_failures
+        missing: dict[str, str] = {}
         used: set[str] = set()
         account: dict[str, Any] = {}
         for contract in self.contracts:
@@ -280,15 +323,18 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not customer or not current_ref:
                 continue
             used.update(r for r in (current_ref, previous_ref) if r)
-            current = await self._orange_invoice(client, current_ref, customer, failed)
-            previous = await self._orange_invoice(client, previous_ref, customer, failed)
+            for ref in (current_ref, previous_ref):
+                if ref and ref not in self._invoices:
+                    missing[ref] = customer
+            current = self._invoices.get(current_ref)
+            previous = self._invoices.get(previous_ref) if previous_ref else None
             service = orange_service(contract)
             values = orange_invoice_values(current, previous, service)
             raw["invoice_pdf"] = {
                 "reference": current_ref,
-                "status": "ok" if current else failed.get(current_ref, "not downloaded"),
+                "status": "ok" if current else failed.get(current_ref, "downloading"),
                 "previous_status": (
-                    "ok" if previous else failed.get(previous_ref or "", "not downloaded")
+                    "ok" if previous else failed.get(previous_ref or "", "downloading")
                 ),
             }
             if not values:
@@ -304,11 +350,10 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         owner = orange_account_contract(self.contracts)
         if account and owner in data:
             data[owner].update(account)
-        if failed:
-            _LOGGER.debug("Orange invoice PDFs not read: %s", failed)
         # Forget invoices that are no longer the newest or the previous one.
         for reference in [r for r in self._invoices if r not in used]:
             del self._invoices[reference]
+        return missing
 
     async def _update_vodafone(self, today: Any) -> dict[str, Any]:
         client: VodafoneClient = self.client  # type: ignore[assignment]
