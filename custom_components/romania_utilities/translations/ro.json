@@ -212,6 +212,12 @@
       },
       "eu_minutes_used": {
         "name": "Minute UE folosite"
+      },
+      "balance_total": {
+        "name": "Total de plată (cu rate)"
+      },
+      "balance_installments": {
+        "name": "Rate de plată"
       }
     },
     "binary_sensor": {

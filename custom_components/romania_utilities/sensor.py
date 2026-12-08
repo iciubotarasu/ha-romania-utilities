@@ -123,6 +123,8 @@ ORANGE_SENSORS: tuple[UtilitiesSensorDescription, ...] = (
     _money_sensor("invoice_subscriptions", "all", _subscription_attrs),
     _money_sensor("invoice_discounts", "all", _discount_attrs),
     _money_sensor("invoice_extras", "all", _items("extras")),
+    _money_sensor("balance_total", "all"),
+    _money_sensor("balance_installments", "all"),
     _money_sensor("account_total_due", "account"),
     _money_sensor("account_services", "account"),
     _money_sensor("account_installments", "account"),

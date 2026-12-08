@@ -198,3 +198,16 @@ def test_exchange_rate_drift_is_not_a_reduced_discount():
     values = p.orange_invoice_values(halved, before, "internet")
     assert values["discounts_reduced"] == ["Reducere abonament Fibra"]
     assert values["discounts_changed"] is True
+
+
+def test_live_balances_with_installments():
+    raw = {"invoice_info": {"data": {"balanceData": {
+        "totalBalanceAmount": 634.37, "serviceBalanceAmount": 446.95,
+        "installmentsBalanceAmount": 187.42}}}, "history": None}
+    out = p.parse_orange_subscriber(raw, "0740000001", TODAY)
+    assert (out["balance"], out["balance_installments"], out["balance_total"]) == (446.95, 187.42, 634.37)
+    raw["invoice_info"]["data"]["balanceData"] = {"totalBalanceAmount": 84.47,
+                                                  "serviceBalanceAmount": 84.47,
+                                                  "installmentsBalanceAmount": None}
+    out = p.parse_orange_subscriber(raw, "0740000001", TODAY)
+    assert out["balance_installments"] == 0.0 and out["balance_total"] == 84.47

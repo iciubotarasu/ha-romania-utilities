@@ -61,6 +61,9 @@ NORMALISED_KEYS = (
     "injected_index",
     "prosumer_balance",
     "compensation_ytd",
+    # Orange: live balances (services + device installments)
+    "balance_total",
+    "balance_installments",
     # e-bloc (maintenance fees)
     "list_month",
     "maintenance_total",
@@ -904,6 +907,11 @@ def parse_orange_subscriber(raw: dict[str, Any], msisdn: str, today: date) -> di
     out["last_invoice_number"] = str(number) if number else None
 
     out["balance"] = _money(balance.get("serviceBalanceAmount"))
+    # Device installments are billed on the same account, outside the services balance.
+    out["balance_total"] = _money(balance.get("totalBalanceAmount"))
+    out["balance_installments"] = _money(balance.get("installmentsBalanceAmount"))
+    if out["balance_installments"] is None and out["balance_total"] is not None:
+        out["balance_installments"] = 0.0
     if out["balance"] is None and newest:
         out["balance"] = _money(newest.get("serviceBalanceAmount"))
 

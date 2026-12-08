@@ -212,6 +212,12 @@
       },
       "eu_minutes_used": {
         "name": "EU minutes used"
+      },
+      "balance_total": {
+        "name": "Total balance due"
+      },
+      "balance_installments": {
+        "name": "Device installments due"
       }
     },
     "binary_sensor": {
