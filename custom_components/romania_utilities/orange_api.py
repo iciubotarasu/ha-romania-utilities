@@ -17,6 +17,8 @@ from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
+from .parsers import _orange_is_mobile
+
 _LOGGER = logging.getLogger(__name__)
 
 API_BASE = "https://www.orange.ro"
@@ -24,6 +26,7 @@ URL_TOKEN = f"{API_BASE}/accounts/token"
 URL_SUBSCRIBERS = f"{API_BASE}/myaccount/api/v5/subscribers"
 URL_INVOICE_INFO = f"{API_BASE}/myaccount/api/v5/invoice/{{profile_id}}/{{msisdn}}/invoiceInfo"
 URL_INVOICE_HISTORY = f"{API_BASE}/myaccount/api/v5/invoice/history"
+URL_INVOICE_PDF = f"{API_BASE}/myaccount/api/v4/invoice/download/signed/{{reference}}"
 
 # Public identifiers shipped in the My Orange Android app.
 APP_CLIENT_ID = "07f501ee-3d7f-4eed-848c-658be314219c"
@@ -32,6 +35,8 @@ APP_SCOPE = "oauth.userinfo.extended myaccountb2c.access openid"
 APP_VERSION = "10.10.11"
 USER_AGENT = "myorange_android okhttp/4.12.0"
 TOKEN_MARGIN = 120
+FIXED_HISTORY_TTL = 600  # one update cycle shares the fixed-line history
+PDF_MAX_BYTES = 5 * 1024 * 1024
 
 
 class OrangeError(Exception):
@@ -55,6 +60,8 @@ class OrangeClient:
         # Stable per login, like an installed app.
         self._device_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"romania_utilities/{username.lower()}"))
         self._session_id = uuid.uuid4().hex.upper()
+        self._fixed_history: list[dict] | None = None
+        self._fixed_history_at = 0.0
 
     # ── authentication ──
 
@@ -183,4 +190,84 @@ class OrangeClient:
                 raise
             except OrangeError as err:
                 _LOGGER.debug("Orange invoice history unavailable: %s", err)
+        # Fibre/TV: Orange bills them on the account's fixed line, so when they
+        # have no history of their own, borrow the fixed line's invoices.
+        if customer and not _orange_is_mobile(msisdn) and not _history_items(raw["history"]):
+            fixed = await self._fixed_line_history(str(customer))
+            if fixed:
+                raw["history"] = {"data": fixed, "itemCount": len(fixed), "source": "fixed_line"}
         return raw
+
+    async def _fixed_line_history(self, customer: str) -> list[dict]:
+        """Invoice history of every non-mobile post-paid line, merged and de-duplicated."""
+        if (
+            self._fixed_history is not None
+            and time.time() - self._fixed_history_at < FIXED_HISTORY_TTL
+        ):
+            return self._fixed_history
+        items: list[dict] = []
+        seen: set[tuple] = set()
+        for sub in await self.get_subscribers():
+            number = str(sub.get("msisdn") or "").strip()
+            sub_id = sub.get("subscriberId")
+            kind = str(sub.get("subscriberType") or "").upper()
+            if not number or not sub_id or _orange_is_mobile(number) or "PREPA" in kind:
+                continue
+            try:
+                data = await self._get(
+                    URL_INVOICE_HISTORY,
+                    {"customerNumber": customer, "subscriberId": str(sub_id)},
+                )
+            except OrangeAuthError:
+                raise
+            except OrangeError as err:
+                _LOGGER.debug("Orange history for fixed line unavailable: %s", err)
+                continue
+            for item in _history_items(data):
+                key = (item.get("reference"), item.get("issueDate"), item.get("issuedAmount"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.append({**item, "msisdn": item.get("msisdn") or number})
+        self._fixed_history = items
+        self._fixed_history_at = time.time()
+        return items
+
+    async def download_invoice(self, reference: str, customer: str) -> bytes:
+        """The invoice PDF, as the My Orange site downloads it. Raises OrangeError."""
+        await self.ensure_session()
+        url = URL_INVOICE_PDF.format(reference=reference)
+        for attempt in (1, 2):
+            headers = {
+                "Accept": "application/pdf,*/*",
+                "Authorization": f"Bearer {self._access}",
+                "User-Agent": USER_AGENT,
+                "X-App-Version": APP_VERSION,
+                "X-Profile-Session-Id": self._session_id,
+                "X-Tracking-Id": str(uuid.uuid4()),
+            }
+            try:
+                async with self._session.get(
+                    url, params={"ocn": customer}, headers=headers, timeout=ClientTimeout(total=60)
+                ) as resp:
+                    if resp.status in (401, 403) and attempt == 1:
+                        self._expires_at = 0
+                        await self.ensure_session()
+                        continue
+                    if resp.status != 200:
+                        raise OrangeError(f"Invoice PDF: HTTP {resp.status}")
+                    body = await resp.content.read(PDF_MAX_BYTES + 1)
+                    if len(body) > PDF_MAX_BYTES:
+                        raise OrangeError("Invoice PDF larger than expected")
+                    if not body.startswith(b"%PDF"):
+                        kind = resp.headers.get("Content-Type", "?")
+                        raise OrangeError(f"Invoice PDF: unexpected reply ({kind})")
+                    return body
+            except (TimeoutError, ClientError) as err:
+                raise OrangeError(f"Invoice PDF download failed: {err}") from err
+        raise OrangeError("Invoice PDF: access denied")
+
+
+def _history_items(data: Any) -> list[dict]:
+    items = data.get("data") if isinstance(data, dict) else None
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []

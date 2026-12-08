@@ -185,6 +185,33 @@
       },
       "meter_consumption": {
         "name": "Consum {meter} luna trecută"
+      },
+      "invoice_subscriptions": {
+        "name": "Abonamente pe factură"
+      },
+      "invoice_discounts": {
+        "name": "Reduceri pe factură"
+      },
+      "invoice_extras": {
+        "name": "Costuri suplimentare pe factură"
+      },
+      "account_total_due": {
+        "name": "Total de plată cont"
+      },
+      "account_services": {
+        "name": "Servicii de plată cont"
+      },
+      "account_installments": {
+        "name": "Rate produse de plată cont"
+      },
+      "data_used_mb": {
+        "name": "Date mobile folosite"
+      },
+      "data_included_mb": {
+        "name": "Date mobile incluse"
+      },
+      "eu_minutes_used": {
+        "name": "Minute UE folosite"
       }
     },
     "binary_sensor": {
@@ -196,6 +223,9 @@
       },
       "index_submitted": {
         "name": "Index apă transmis"
+      },
+      "discounts_changed": {
+        "name": "Reduceri modificate"
       }
     }
   }

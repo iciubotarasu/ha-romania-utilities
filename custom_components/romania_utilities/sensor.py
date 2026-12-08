@@ -12,7 +12,13 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import EntityCategory, UnitOfEnergy, UnitOfTime, UnitOfVolume
+from homeassistant.const import (
+    EntityCategory,
+    UnitOfEnergy,
+    UnitOfInformation,
+    UnitOfTime,
+    UnitOfVolume,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -23,8 +29,10 @@ from .const import (
     PROVIDER_EBLOC,
     PROVIDER_EON,
     PROVIDER_HIDRO,
+    PROVIDER_ORANGE,
 )
 from .entity import UtilitiesEntity
+from .parsers import _orange_is_mobile, orange_account_contract
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -35,6 +43,7 @@ class UtilitiesSensorDescription(SensorEntityDescription):
     only_if_present: bool = False  # create only when the provider returns a value
     only_providers: tuple[str, ...] | None = None  # None = every provider
     skip_providers: tuple[str, ...] = ()
+    orange_scope: str | None = None  # Orange invoice sensors: "all", "mobile" or "account"
 
 
 def _invoice_attrs(v: dict[str, Any], provider: str) -> dict[str, Any]:
@@ -60,6 +69,87 @@ def _index_attrs(v: dict[str, Any], provider: str) -> dict[str, Any]:
         attrs["reading_type"] = v.get("last_index_type")
         attrs["reading_type_code"] = v.get("last_index_type_code")
     return attrs
+
+
+def _items(section: str | tuple[str, ...]) -> Callable[[dict[str, Any], str], dict[str, Any]]:
+    sections = (section,) if isinstance(section, str) else section
+
+    def attrs(v: dict[str, Any], provider: str) -> dict[str, Any]:
+        return {
+            "items": [
+                {"name": i["name"], "amount_without_vat": i["amount"]}
+                for i in v.get("invoice_items") or []
+                if i["section"] in sections
+            ],
+            "invoice_number": v.get("last_invoice_number"),
+        }
+
+    return attrs
+
+
+def _subscription_attrs(v: dict[str, Any], provider: str) -> dict[str, Any]:
+    attrs = _items(("subscriptions", "rentals"))(v, provider)
+    attrs["exchange_rate_eur"] = v.get("invoice_exchange_rate")
+    return attrs
+
+
+def _discount_attrs(v: dict[str, Any], provider: str) -> dict[str, Any]:
+    attrs = _items("discounts")(v, provider)
+    attrs.update(
+        {
+            "previous_invoice": v.get("discounts_previous"),
+            "removed": v.get("discounts_removed"),
+            "reduced": v.get("discounts_reduced"),
+            "added": v.get("discounts_added"),
+        }
+    )
+    return attrs
+
+
+def _consumption_rows_attrs(v: dict[str, Any], provider: str) -> dict[str, Any]:
+    return {"rows": v.get("consumption_rows")}
+
+
+def _money_sensor(key: str, scope: str, attrs=None) -> UtilitiesSensorDescription:
+    return UtilitiesSensorDescription(
+        key=key, value_key=key, only_providers=(PROVIDER_ORANGE,), orange_scope=scope,
+        device_class=SensorDeviceClass.MONETARY, native_unit_of_measurement=CURRENCY,
+        suggested_display_precision=2, attrs=attrs,
+    )
+
+
+# Orange: details read from the invoice PDF (amounts with VAT).
+ORANGE_SENSORS: tuple[UtilitiesSensorDescription, ...] = (
+    _money_sensor("invoice_subscriptions", "all", _subscription_attrs),
+    _money_sensor("invoice_discounts", "all", _discount_attrs),
+    _money_sensor("invoice_extras", "all", _items("extras")),
+    _money_sensor("account_total_due", "account"),
+    _money_sensor("account_services", "account"),
+    _money_sensor("account_installments", "account"),
+    UtilitiesSensorDescription(
+        key="data_used_mb", value_key="data_used_mb", only_providers=(PROVIDER_ORANGE,),
+        orange_scope="mobile", device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.MEGABYTES, attrs=_consumption_rows_attrs,
+    ),
+    UtilitiesSensorDescription(
+        key="data_included_mb", value_key="data_included_mb", only_providers=(PROVIDER_ORANGE,),
+        orange_scope="mobile", device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.MEGABYTES,
+    ),
+    UtilitiesSensorDescription(
+        key="eu_minutes_used", value_key="eu_minutes_used", only_providers=(PROVIDER_ORANGE,),
+        orange_scope="mobile", device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MINUTES, suggested_display_precision=0,
+    ),
+)
+
+
+def orange_sensor_wanted(description: UtilitiesSensorDescription, contract: dict, contracts: list) -> bool:
+    if description.orange_scope == "mobile":
+        return _orange_is_mobile(contract.get("msisdn") or contract["id"])
+    if description.orange_scope == "account":
+        return contract["id"] == orange_account_contract(contracts)
+    return True
 
 
 SENSORS: tuple[UtilitiesSensorDescription, ...] = (
@@ -182,6 +272,12 @@ async def async_setup_entry(
             ):
                 continue
             entities.append(UtilitiesSensor(coordinator, contract, description))
+        if coordinator.provider == PROVIDER_ORANGE:
+            entities.extend(
+                UtilitiesSensor(coordinator, contract, description)
+                for description in ORANGE_SENSORS
+                if orange_sensor_wanted(description, contract, coordinator.contracts)
+            )
         for meter in values.get("meters") or []:
             entities.append(EblocMeterSensor(coordinator, contract, meter, "index"))
             entities.append(EblocMeterSensor(coordinator, contract, meter, "consumption"))

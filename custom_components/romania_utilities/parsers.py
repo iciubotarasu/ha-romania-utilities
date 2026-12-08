@@ -31,6 +31,7 @@ Normalised contract dict (all keys always present):
 from __future__ import annotations
 
 import json
+import re
 from calendar import monthrange
 from datetime import UTC, date, datetime
 from typing import Any
@@ -783,11 +784,79 @@ def orange_date(value: Any) -> date | None:
     return to_date(value)
 
 
+def _orange_is_mobile(number: Any) -> bool:
+    """Romanian mobile MSISDN: 07xxxxxxxx or 407xxxxxxxx."""
+    digits = str(number or "").strip().lstrip("+")
+    return digits.isdigit() and (
+        (len(digits) == 10 and digits.startswith("07"))
+        or (len(digits) == 11 and digits.startswith("407"))
+    )
+
+
+def _orange_no_detail(item: dict) -> bool:
+    value = item.get("hasDetailedInvoice")
+    return value is False or str(value).strip().lower() == "false"
+
+
+def _orange_zero_paid(item: dict) -> bool:
+    """0-lei documents already marked paid (e.g. the account's opening document)."""
+    amount = to_float(first(item, "issuedAmount", "amount"))
+    return (amount is None or abs(amount) <= 0.009) and not _orange_unpaid(item)
+
+
 def _orange_history(raw_history: Any, msisdn: str) -> list[dict]:
     items = as_list(raw_history, "data")
     own = [i for i in items if str(i.get("msisdn") or "") == msisdn]
-    items = own or items
-    return sorted(items, key=lambda i: orange_date(i.get("issueDate")) or date.min, reverse=True)
+    if not own:
+        # Fibre/TV subscribers have no history of their own: the bill is issued
+        # on the account's fixed line (a non-mobile number, or an item with
+        # hasDetailedInvoice false). Skip paid 0-lei documents.
+        fixed = [
+            i for i in items
+            if (i.get("msisdn") and not _orange_is_mobile(i.get("msisdn")))
+            or (not i.get("msisdn") and _orange_no_detail(i))
+        ]
+        own = [i for i in (fixed or items) if not _orange_zero_paid(i)]
+    return sorted(own, key=lambda i: orange_date(i.get("issueDate")) or date.min, reverse=True)
+
+
+def orange_invoice_refs(raw: dict[str, Any], msisdn: str) -> tuple[str | None, str | None]:
+    """References of the subscription's newest and previous invoice (0-lei documents skipped)."""
+    refs: list[str] = []
+    for item in _orange_history(raw.get("history"), msisdn):
+        ref = str(item.get("reference") or "").strip()
+        if ref and ref not in refs and not _orange_zero_paid(item):
+            refs.append(ref)
+    return (refs[0] if refs else None), (refs[1] if len(refs) > 1 else None)
+
+
+def orange_customer(raw: dict[str, Any]) -> str | None:
+    info = raw.get("invoice_info")
+    data = info.get("data") if isinstance(info, dict) else None
+    customer = data.get("customerNumber") if isinstance(data, dict) else None
+    return str(customer) if customer else None
+
+
+def orange_service(contract: dict[str, Any]) -> str | None:
+    """'tv' / 'internet' for fixed subscriptions billed together, else None."""
+    kind = str(contract.get("kind") or "").lower()
+    if "tv" in kind:
+        return "tv"
+    if "broadband" in kind or "internet" in kind or "fib" in kind:
+        return "internet"
+    return None
+
+
+ACCOUNT_KEYS = ("account_total_due", "account_services", "account_installments")
+
+
+def orange_account_contract(contracts: list[dict[str, Any]]) -> str | None:
+    """The subscription that carries the account-wide sensors: internet, else TV, else the first."""
+    for wanted in ("internet", "tv"):
+        for contract in contracts:
+            if orange_service(contract) == wanted:
+                return contract["id"]
+    return contracts[0]["id"] if contracts else None
 
 
 def _orange_unpaid(item: dict) -> bool:
@@ -816,15 +885,22 @@ def parse_orange_subscriber(raw: dict[str, Any], msisdn: str, today: date) -> di
     newest = history[0] if history else {}
 
     out["last_invoice_amount"] = _money(invoice.get("lastBillIssuedAmount"))
-    if out["last_invoice_amount"] is None:
-        out["last_invoice_amount"] = _money(newest.get("issuedAmount"))
+    from_history = False
+    if out["last_invoice_amount"] is None or abs(out["last_invoice_amount"]) <= 0.009:
+        hist_amount = _money(newest.get("issuedAmount"))
+        if hist_amount is not None and (out["last_invoice_amount"] is None or abs(hist_amount) > 0.009):
+            from_history = out["last_invoice_amount"] is not None
+            out["last_invoice_amount"] = hist_amount
     out["last_invoice_issue_date"] = orange_date(invoice.get("lastBillIssueDate")) or orange_date(
         newest.get("issueDate")
     )
     out["last_invoice_due_date"] = orange_date(last_bill.get("dueDate")) or orange_date(
         newest.get("dueDate")
     )
-    number = last_bill.get("reference") or newest.get("reference")
+    if from_history:
+        number = newest.get("reference") or last_bill.get("reference")
+    else:
+        number = last_bill.get("reference") or newest.get("reference")
     out["last_invoice_number"] = str(number) if number else None
 
     out["balance"] = _money(balance.get("serviceBalanceAmount"))
@@ -846,6 +922,260 @@ def parse_orange_subscriber(raw: dict[str, Any], msisdn: str, today: date) -> di
             out["next_due_date"] = min(dues) if dues else out["last_invoice_due_date"]
     out["days_until_due"] = days_between(today, out["next_due_date"])
     return out
+
+
+# ── Orange invoice PDF (text extracted from the PDF) ─────────────────────────
+
+ORANGE_SECTIONS = {
+    "abonamente": "subscriptions",
+    "diverse": "rentals",
+    "reduceri": "discounts",
+    "costuri suplimentare": "extras",
+}
+_AMOUNT = r"-?\d{1,3}(?:\.\d{3})*,\d{2}"
+_PERIOD = r"\d\d\.\d\d\.\d\d\s*-\s*\d\d\.\d\d\.\d\d"
+_ITEM = re.compile(
+    rf"^(?P<name>.+?)\s+(?:\(\d+\)\s+)?(?:(?P<period>{_PERIOD})\s+)?(?P<amount>{_AMOUNT})$"
+)
+_CONSUMPTION_VALUE = r"(?:\d+'\d\d\"?|\d[\d.]*)"
+_CONSUMPTION_ROW = re.compile(
+    rf"^(?P<name>\D.*?)\s+(?P<included>{_CONSUMPTION_VALUE})\s+(?P<available>{_CONSUMPTION_VALUE})"
+    rf"\s+(?P<used>{_CONSUMPTION_VALUE})\s+(?P<carried>{_CONSUMPTION_VALUE})$"
+)
+ORANGE_TV_WORDS = ("tv", "hbo", "stb", "cam ci", "cablu", "televiz")
+ORANGE_INTERNET_WORDS = ("fibra", "internet", "ip fix", "broadband")
+
+
+def _ro_amount(text: str) -> float:
+    return float(text.replace(".", "").replace(",", "."))
+
+
+def _consumption_value(text: str) -> float | None:
+    """'10.240' -> 10240 (MB); "09'35\"" -> 9.58 (minutes)."""
+    text = text.strip().rstrip('"')
+    if "'" in text:
+        minutes, _, seconds = text.partition("'")
+        try:
+            return round(int(minutes) + int(seconds or 0) / 60, 2)
+        except ValueError:
+            return None
+    try:
+        return float(text.replace(".", ""))
+    except ValueError:
+        return None
+
+
+def orange_service_class(name: str) -> str:
+    """'tv', 'internet' or 'other' for one line of a fixed-services invoice."""
+    lowered = name.lower()
+    if any(word in lowered for word in ORANGE_TV_WORDS):
+        return "tv"
+    if any(word in lowered for word in ORANGE_INTERNET_WORDS):
+        return "internet"
+    return "other"
+
+
+def _after(text: str, label: str) -> str | None:
+    match = re.search(rf"{label}\s*:?\s*([^\n]+)", text)
+    return match.group(1).strip() if match else None
+
+
+def parse_orange_invoice_text(text: str) -> dict[str, Any]:
+    """Line items, totals, account summary and consumption of one Orange invoice.
+
+    Amounts of line items are as printed: in lei, without VAT.
+    """
+    out: dict[str, Any] = {
+        "reference": _after(text, "Referinta interna"),
+        "invoice_number": _after(text, "Numar factura"),
+        "issue_date": to_date(_after(text, "Data facturii")),
+        "due_date": to_date(_after(text, "Ultima zi de plata")),
+        "items": [],
+        "consumption": [],
+        "vat_rate": 0.21,
+        "net": None,
+        "vat": None,
+        "outside_vat": 0.0,
+        "total": None,
+        "exchange_rate": None,
+        "account": None,
+    }
+    vat = re.search(r"TVA \((\d+(?:[.,]\d+)?)%\)", text)
+    if vat:
+        out["vat_rate"] = float(vat.group(1).replace(",", ".")) / 100
+    rate = re.search(r"Curs de schimb:\s*(\d+,\d+)", text)
+    if rate:
+        out["exchange_rate"] = _ro_amount(rate.group(1))
+    total = re.search(rf"Total factura\s+\S+\s+({_AMOUNT})", text)
+    if total:
+        out["total"] = _ro_amount(total.group(1))
+
+    # Net and VAT: the amounts that follow the "Total fara TVA" label.
+    totals = re.search(r"Total fara TVA.*?(?=Total factura)", text, re.S)
+    if totals:
+        numbers = [_ro_amount(n) for n in re.findall(rf"(?m)^\s*({_AMOUNT})\s*$", totals.group(0))]
+        if len(numbers) >= 2:
+            out["net"], out["vat"] = numbers[0], numbers[1]
+    if out["total"] is not None and out["net"] is not None and out["vat"] is not None:
+        out["outside_vat"] = round(max(out["total"] - out["net"] - out["vat"], 0.0), 2)
+
+    # Account summary (printed on the account's main invoice only).
+    current = re.search(rf"Factura curenta\s*\(LEI\)\s*({_AMOUNT})", text)
+    if current:
+        tail = text[current.end():]
+        split = re.search(rf"servicii\s+rate produse\s+({_AMOUNT})\s+({_AMOUNT})", tail)
+        previous = re.search(rf"facturii curente \(LEI\)\s*({_AMOUNT})", text)
+        prev = _ro_amount(previous.group(1)) if previous else 0.0
+        cur = _ro_amount(current.group(1))
+        out["account"] = {
+            "previous_balance": prev,
+            "current_invoice": cur,
+            "services": _ro_amount(split.group(1)) if split else None,
+            "installments": _ro_amount(split.group(2)) if split else None,
+            "total_due": round(prev + cur, 2),
+        }
+
+    section: str | None = None
+    in_consumption = False
+    for raw_line in text.splitlines():
+        line = " ".join(raw_line.split())
+        if not line:
+            continue
+        lowered = line.lower()
+        if lowered.startswith("sumar consum"):
+            section, in_consumption = None, True
+            continue
+        if in_consumption:
+            row = _CONSUMPTION_ROW.match(line)
+            if row:
+                out["consumption"].append(
+                    {
+                        "name": row["name"].strip(),
+                        "included": _consumption_value(row["included"]),
+                        "available": _consumption_value(row["available"]),
+                        "used": _consumption_value(row["used"]),
+                        "carried_over": _consumption_value(row["carried"]),
+                        "unit": "min" if "'" in row["used"] else "MB",
+                    }
+                )
+                continue
+            if lowered.startswith(("pagina", "orange romania")):
+                in_consumption = False
+            continue
+        heading = next((key for key in ORANGE_SECTIONS if lowered.startswith(key)), None)
+        if heading and not _ITEM.match(line):
+            section = ORANGE_SECTIONS[heading]
+            continue
+        if section is None:
+            continue
+        if lowered.startswith(("curs de schimb", "total fara tva", "pagina")):
+            section = None
+            continue
+        if lowered.startswith("total "):
+            continue
+        item = _ITEM.match(line)
+        if item:
+            out["items"].append(
+                {
+                    "section": section,
+                    "name": item["name"].strip(),
+                    "period": item["period"],
+                    "amount": _ro_amount(item["amount"]),
+                }
+            )
+    return out
+
+
+def _with_vat(net: float, rate: float) -> float:
+    return round(net * (1 + rate), 2)
+
+
+def orange_invoice_values(
+    invoice: dict[str, Any] | None,
+    previous: dict[str, Any] | None,
+    service: str | None = None,
+) -> dict[str, Any]:
+    """Sensor values from a parsed invoice, all amounts with VAT.
+
+    ``service`` ('tv' / 'internet') keeps only that part of a fixed-services
+    invoice; lines that are neither TV nor internet count as internet.
+    """
+    values: dict[str, Any] = {}
+    if not invoice or not invoice.get("items"):
+        return values
+    rate = invoice.get("vat_rate") or 0.21
+
+    def keep(item: dict) -> bool:
+        if service is None:
+            return True
+        cls = orange_service_class(item["name"])
+        return cls == service or (service == "internet" and cls == "other")
+
+    items = [i for i in invoice["items"] if keep(i)]
+    sums = {key: 0.0 for key in ("subscriptions", "rentals", "discounts", "extras")}
+    for item in items:
+        sums[item["section"]] = sums.get(item["section"], 0.0) + item["amount"]
+
+    # Extras may hold amounts outside the VAT base (donations, collections for
+    # third parties): those are paid as they are, the rest gets VAT.
+    outside = (invoice.get("outside_vat") or 0.0) if service is None else 0.0
+    taxable_extras = sums["extras"] - outside
+    values["invoice_subscriptions"] = _with_vat(sums["subscriptions"] + sums["rentals"], rate)
+    values["invoice_discounts"] = _with_vat(sums["discounts"], rate)
+    values["invoice_extras"] = round(_with_vat(taxable_extras, rate) + outside, 2)
+    part_total = round(
+        values["invoice_subscriptions"] + values["invoice_discounts"] + values["invoice_extras"], 2
+    )
+    if service is None and invoice.get("total") is not None:
+        part_total = invoice["total"]
+    elif service == "internet" and invoice.get("total") is not None:
+        # The two parts always add up to the printed total.
+        tv = orange_invoice_values(invoice, None, "tv").get("service_amount") or 0.0
+        part_total = round(invoice["total"] - tv, 2)
+    values["service_amount"] = part_total
+    # As printed on the invoice: lei without VAT.
+    values["invoice_items"] = [
+        {"section": i["section"], "name": i["name"], "amount": i["amount"]} for i in items
+    ]
+    values["invoice_exchange_rate"] = invoice.get("exchange_rate")
+
+    # Discounts compared with the previous invoice (same service only).
+    if previous and previous.get("items"):
+        def discounts(inv: dict) -> dict[str, float]:
+            out: dict[str, float] = {}
+            for i in inv["items"]:
+                if i["section"] == "discounts" and keep(i):
+                    out[i["name"]] = out.get(i["name"], 0.0) + i["amount"]
+            return out
+
+        now, before = discounts(invoice), discounts(previous)
+        values["discounts_removed"] = sorted(n for n in before if n not in now)
+        values["discounts_reduced"] = sorted(
+            n for n in before if n in now and abs(now[n]) + 0.009 < abs(before[n])
+        )
+        values["discounts_added"] = sorted(n for n in now if n not in before)
+        values["discounts_previous"] = _with_vat(sum(before.values()), rate)
+        values["discounts_changed"] = bool(
+            values["discounts_removed"] or values["discounts_reduced"]
+        )
+
+    if invoice.get("account"):
+        account = invoice["account"]
+        values["account_total_due"] = account.get("total_due")
+        values["account_services"] = account.get("services")
+        values["account_installments"] = account.get("installments")
+
+    rows = invoice.get("consumption") or []
+    if rows:
+        values["consumption_rows"] = rows
+        data = [r for r in rows if r["unit"] == "MB"]
+        minutes = [r for r in rows if r["unit"] == "min"]
+        if data:
+            values["data_included_mb"] = sum(r["included"] or 0 for r in data)
+            values["data_used_mb"] = sum(r["used"] or 0 for r in data)
+        if minutes:
+            values["eu_minutes_used"] = round(sum(r["used"] or 0 for r in minutes), 2)
+    return values
 
 
 # ── Vodafone (My Vodafone web API) ───────────────────────────────────────────

@@ -185,6 +185,33 @@
       },
       "meter_consumption": {
         "name": "{meter} consumption last month"
+      },
+      "invoice_subscriptions": {
+        "name": "Invoice subscriptions"
+      },
+      "invoice_discounts": {
+        "name": "Invoice discounts"
+      },
+      "invoice_extras": {
+        "name": "Invoice extra costs"
+      },
+      "account_total_due": {
+        "name": "Account total due"
+      },
+      "account_services": {
+        "name": "Account services due"
+      },
+      "account_installments": {
+        "name": "Account device installments due"
+      },
+      "data_used_mb": {
+        "name": "Mobile data used"
+      },
+      "data_included_mb": {
+        "name": "Mobile data included"
+      },
+      "eu_minutes_used": {
+        "name": "EU minutes used"
       }
     },
     "binary_sensor": {
@@ -196,6 +223,9 @@
       },
       "index_submitted": {
         "name": "Water index submitted"
+      },
+      "discounts_changed": {
+        "name": "Discounts changed"
       }
     }
   }

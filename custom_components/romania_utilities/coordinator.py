@@ -36,11 +36,19 @@ from .const import (
 from .ebloc_api import EblocAuthError, EblocClient, EblocError
 from .eon_api import REFRESH_MARGIN, EonAuthError, EonClient, EonError
 from .hidro_api import HidroAuthError, HidroClient, HidroError
+from .invoice_pdf import pdf_text
 from .orange_api import OrangeAuthError, OrangeClient, OrangeError
 from .parsers import (
+    ACCOUNT_KEYS,
+    orange_account_contract,
+    orange_customer,
+    orange_invoice_refs,
+    orange_invoice_values,
+    orange_service,
     parse_ebloc_apartment,
     parse_eon_contract,
     parse_hidro_account,
+    parse_orange_invoice_text,
     parse_orange_subscriber,
     parse_vodafone_bills,
 )
@@ -96,6 +104,9 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
         self.contracts: list[dict[str, Any]] = entry.data.get(CONF_CONTRACTS, [])
         self.raw: dict[str, Any] = {}
+        # Orange: parsed invoice PDFs by reference, kept in memory only (an
+        # invoice never changes once issued, so each one is downloaded once).
+        self._invoices: dict[str, dict[str, Any]] = {}
         # Set on the first rejected login. From then on nothing contacts the
         # provider again (no repeated logins with a rejected password) until the
         # user re-authenticates, which reloads the entry with a new coordinator.
@@ -215,7 +226,79 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raw = await client.fetch_subscriber(contract)
             self.raw[contract["id"]] = raw
             data[contract["id"]] = parse_orange_subscriber(raw, contract["id"], today)
+        await self._orange_invoice_details(client, data)
         return data
+
+    async def _orange_invoice(
+        self, client: OrangeClient, reference: str | None, customer: str, failed: dict[str, str]
+    ) -> dict[str, Any] | None:
+        if not reference:
+            return None
+        if reference in self._invoices:
+            return self._invoices[reference]
+        if reference in failed:
+            return None
+        try:
+            body = await client.download_invoice(reference, customer)
+            parsed = parse_orange_invoice_text(
+                await self.hass.async_add_executor_job(pdf_text, body)
+            )
+        except OrangeAuthError:
+            raise
+        except OrangeError as err:
+            failed[reference] = str(err)
+            return None
+        except Exception as err:  # noqa: BLE001 - a broken PDF must not stop the update
+            failed[reference] = f"unreadable PDF: {err}"
+            return None
+        if not parsed.get("items"):
+            failed[reference] = "no line items found in the PDF"
+            return None
+        self._invoices[reference] = parsed
+        return parsed
+
+    async def _orange_invoice_details(self, client: OrangeClient, data: dict[str, Any]) -> None:
+        """Line items, discounts, account summary and consumption from the invoice PDFs."""
+        failed: dict[str, str] = {}
+        used: set[str] = set()
+        account: dict[str, Any] = {}
+        for contract in self.contracts:
+            cid = contract["id"]
+            raw = self.raw.get(cid) or {}
+            customer = orange_customer(raw)
+            current_ref, previous_ref = orange_invoice_refs(raw, contract.get("msisdn") or cid)
+            if not customer or not current_ref:
+                continue
+            used.update(r for r in (current_ref, previous_ref) if r)
+            current = await self._orange_invoice(client, current_ref, customer, failed)
+            previous = await self._orange_invoice(client, previous_ref, customer, failed)
+            service = orange_service(contract)
+            values = orange_invoice_values(current, previous, service)
+            raw["invoice_pdf"] = {
+                "reference": current_ref,
+                "status": "ok" if current else failed.get(current_ref, "not downloaded"),
+                "previous_status": (
+                    "ok" if previous else failed.get(previous_ref or "", "not downloaded")
+                ),
+            }
+            if not values:
+                continue
+            # The account summary is printed once; it goes on one subscription.
+            for key in ACCOUNT_KEYS:
+                if key in values:
+                    account[key] = values.pop(key)
+            if service and values.get("service_amount") is not None:
+                data[cid]["last_invoice_amount"] = values["service_amount"]
+            values.pop("service_amount", None)
+            data[cid].update(values)
+        owner = orange_account_contract(self.contracts)
+        if account and owner in data:
+            data[owner].update(account)
+        if failed:
+            _LOGGER.debug("Orange invoice PDFs not read: %s", failed)
+        # Forget invoices that are no longer the newest or the previous one.
+        for reference in [r for r in self._invoices if r not in used]:
+            del self._invoices[reference]
 
     async def _update_vodafone(self, today: Any) -> dict[str, Any]:
         client: VodafoneClient = self.client  # type: ignore[assignment]
