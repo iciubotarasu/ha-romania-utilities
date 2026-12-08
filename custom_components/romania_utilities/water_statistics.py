@@ -1,7 +1,8 @@
 """e-bloc: monthly cold / hot water as long-term statistics for the Energy dashboard.
 
-The meters are read once a month, so each month becomes one statistics row
-(at the reading date) holding the running total. The first run imports every
+The meters are read once a month. Each reading's water is spread evenly over
+the hours since the previous reading, so the Energy dashboard shows a daily
+average instead of one spike a month. The first run imports every
 month e-bloc still lists; later runs only append months newer than the last
 row, so a month dropping off e-bloc's list never shifts older totals.
 """
@@ -9,7 +10,7 @@ row, so a month dropping off e-bloc's list never shifts older totals.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from homeassistant.components.recorder import get_instance
@@ -88,21 +89,38 @@ async def async_update_water_statistics(
     readings = ebloc_monthly_water(raw.get("months"), replies)
     title = contract.get("name") or "e-bloc"
     status: dict[str, Any] = {"months_read": len(replies), "backfill": backfill}
+    hour = timedelta(hours=1)
     for kind in KINDS:
         previous = last[kind]
         total = float(previous["sum"]) if previous and previous.get("sum") is not None else 0.0
-        after = previous["start"] if previous else None  # a timestamp
+        # Rows already stored end at the hour before this boundary.
+        boundary = (
+            dt_util.utc_from_timestamp(float(previous["start"])) + hour if previous else None
+        )
         rows: list[StatisticData] = []
         for reading in readings:
             used = reading[f"{kind}_used"]
             if used is None:
                 continue
-            start = _start(reading["date"])
-            if after is not None and start.timestamp() <= float(after):
+            end = _start(reading["date"])
+            begin = _start(reading["since"])
+            if boundary is not None:
+                if end <= boundary:
+                    continue  # already imported
+                begin = max(begin, boundary)
+            hours = int((end - begin) / hour)
+            if hours <= 0:
                 continue
-            total = round(total + used, 3)
-            rows.append(StatisticData(start=start, sum=total, state=reading[f"{kind}_index"]))
+            index = reading[f"{kind}_index"]
+            step = used / hours
+            for n in range(hours):
+                total += step
+                row = StatisticData(start=begin + n * hour, sum=round(total, 4))
+                if index is not None:
+                    row["state"] = round(index - used + step * (n + 1), 4)
+                rows.append(row)
+            boundary = end
         if rows:
             async_add_external_statistics(hass, _metadata(contract, kind, title), rows)
-        status[kind] = {"new_rows": len(rows), "total": total}
+        status[kind] = {"new_rows": len(rows), "total": round(total, 3)}
     return status

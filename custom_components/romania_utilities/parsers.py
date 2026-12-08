@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import re
 from calendar import monthrange
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 NORMALISED_KEYS = (
@@ -703,10 +703,16 @@ def ebloc_monthly_water(months: Any, meters_by_month: dict[str, Any]) -> list[di
         totals = {"cold": 0.0, "hot": 0.0}
         for meter, value in last.items():
             totals[kinds[meter]] += value / 1000
+        if out:
+            since = out[-1]["date"]
+        else:  # the first reading: assume it covers the month before
+            earlier = [windows[m] for m in windows if windows[m] and windows[m] < windows[month]]
+            since = max(earlier) if earlier else windows[month] - timedelta(days=30)
         out.append(
             {
                 "month": month,
                 "date": windows[month],
+                "since": since,
                 **{f"{k}_used": round(used[k], 3) if found[k] else None for k in used},
                 **{f"{k}_index": round(totals[k], 3) if found[k] else None for k in used},
             }

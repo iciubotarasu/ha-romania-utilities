@@ -535,6 +535,8 @@ def test_ebloc_monthly_water_history():
     rows = p.ebloc_monthly_water(months, by_month)
     assert [r["month"] for r in rows] == ["2026-07", "2026-09"]
     assert rows[0]["date"] == date(2026, 8, 5) and rows[1]["date"] == date(2026, 10, 5)
+    # Each reading covers the time since the previous one (the first: since the month before).
+    assert rows[0]["since"] == date(2026, 7, 6) and rows[1]["since"] == date(2026, 8, 5)
     assert rows[0]["cold_used"] == 1.0 and rows[0]["hot_used"] == 0.1
     # September carries August too: 28000 -> 30938.
     assert rows[1]["cold_used"] == 2.938 and rows[1]["hot_used"] == 0.334
