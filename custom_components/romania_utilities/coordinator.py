@@ -52,6 +52,7 @@ from .parsers import (
     parse_orange_subscriber,
     parse_vodafone_bills,
 )
+from .water_statistics import async_update_water_statistics
 from .vodafone_api import REFRESH_EVERY, VodafoneAuthError, VodafoneClient, VodafoneError
 
 _LOGGER = logging.getLogger(__name__)
@@ -217,6 +218,15 @@ class UtilitiesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raw = await client.fetch_apartment(contract["asoc"], contract["id_ap"])
             self.raw[contract["id"]] = raw
             data[contract["id"]] = parse_ebloc_apartment(raw, today)
+            try:
+                raw["water_statistics"] = await async_update_water_statistics(
+                    self.hass, client, contract, raw
+                )
+            except EblocAuthError:
+                raise
+            except Exception as err:  # noqa: BLE001 - statistics must not break the update
+                _LOGGER.warning("e-bloc water statistics not updated: %s", err)
+                raw["water_statistics"] = {"error": str(err)}
         return data
 
     async def _update_orange(self, today: Any) -> dict[str, Any]:

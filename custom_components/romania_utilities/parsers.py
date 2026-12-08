@@ -644,6 +644,71 @@ def _month_date(value: Any) -> date | None:
     return to_date(f"{value}-01") if isinstance(value, str) and len(value) == 7 else None
 
 
+def _ebloc_water_kind(row: dict) -> str | None:
+    """'cold' / 'hot' for an e-bloc water meter (RAR = cold, RAC = hot)."""
+    title = str(row.get("titlu") or "").lower()
+    if title.startswith("rar") or "rece" in title:
+        return "cold"
+    if title.startswith("rac") or "cald" in title:
+        return "hot"
+    return {"1": "cold", "2": "hot"}.get(str(row.get("tip") or ""))
+
+
+def ebloc_monthly_water(months: Any, meters_by_month: dict[str, Any]) -> list[dict[str, Any]]:
+    """Cold and hot water used per reading month, oldest first, in m³.
+
+    ``months`` is AjaxGetIndexLuni, ``meters_by_month`` maps a month ("2026-09")
+    to its AjaxGetIndexContoare reply. A month counts only once at least one
+    meter has a submitted index; a meter's consumption is index_nou - index_vechi
+    (indexes are in litres), which also survives a replaced meter.
+    """
+    windows = {
+        str(row.get("luna")): to_date(row.get("citiri_contoare_sfarsit"))
+        for row in _ebloc_rows(months)
+        if row.get("luna")
+    }
+    out: list[dict[str, Any]] = []
+    for month, reply in meters_by_month.items():
+        used = {"cold": 0.0, "hot": 0.0}
+        index = {"cold": 0.0, "hot": 0.0}
+        found = {"cold": False, "hot": False}
+        reading_dates: list[date] = []
+        for row in _ebloc_rows(reply):
+            if str(row.get("id_contor") or "0") == "0":
+                continue
+            kind = _ebloc_water_kind(row)
+            new, old = to_float(row.get("index_nou")), to_float(row.get("index_vechi"))
+            if kind is None or new is None or old is None or new < old:
+                continue
+            used[kind] += (new - old) / 1000
+            index[kind] += new / 1000
+            found[kind] = True
+            when = to_date(row.get("data"))
+            if when:
+                reading_dates.append(when)
+        if not (found["cold"] or found["hot"]):
+            continue
+        when = max(reading_dates) if reading_dates else windows.get(month)
+        if when is None:
+            continue
+        out.append(
+            {
+                "month": month,
+                "date": when,
+                **{
+                    f"{kind}_used": round(used[kind], 3) if found[kind] else None
+                    for kind in ("cold", "hot")
+                },
+                **{
+                    f"{kind}_index": round(index[kind], 3) if found[kind] else None
+                    for kind in ("cold", "hot")
+                },
+            }
+        )
+    out.sort(key=lambda r: r["date"])
+    return out
+
+
 def ebloc_contract_options(apartments: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
     """Selectable apartments: '<asoc>_<id_ap>' -> stored contract dict (+ ``label``)."""
     options: dict[str, dict[str, Any]] = {}

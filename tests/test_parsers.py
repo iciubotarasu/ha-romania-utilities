@@ -512,3 +512,25 @@ def test_vodafone_bills_unpaid():
 def test_vodafone_bills_empty():
     out = p.parse_vodafone_bills({"bills": None}, TODAY)
     assert out["balance"] is None and out["last_invoice_amount"] is None
+
+
+def test_ebloc_monthly_water_history():
+    months = {"1": {"luna": "2026-10", "citiri_contoare_sfarsit": "2026-11-05"},
+              "2": {"luna": "2026-09", "citiri_contoare_sfarsit": "2026-10-05"},
+              "3": {"luna": "2026-08", "citiri_contoare_sfarsit": "2026-09-05"}}
+    def reply(cold_old, cold_new, hot_old, hot_new, day):
+        return {"1": {"id_contor": "0"},
+                "2": {"id_contor": "1", "titlu": "RAR Buc", "tip": "1",
+                      "index_vechi": cold_old, "index_nou": cold_new, "data": day},
+                "3": {"id_contor": "2", "titlu": "RAC Buc", "tip": "2",
+                      "index_vechi": hot_old, "index_nou": hot_new, "data": day}}
+    by_month = {
+        "2026-10": reply("30938", "", "3734", "", "2026-12-08"),   # not submitted yet
+        "2026-09": reply("29900", "30938", "3500", "3734", "2026-10-02"),
+        "2026-08": reply("28000", "29900", "3300", "3500", ""),     # no date: window end
+    }
+    rows = p.ebloc_monthly_water(months, by_month)
+    assert [r["month"] for r in rows] == ["2026-08", "2026-09"]
+    assert rows[0]["date"] == date(2026, 9, 5) and rows[1]["date"] == date(2026, 10, 2)
+    assert rows[0]["cold_used"] == 1.9 and rows[0]["hot_used"] == 0.2
+    assert rows[1]["cold_used"] == 1.038 and rows[1]["hot_index"] == 3.734

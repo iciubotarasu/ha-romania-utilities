@@ -171,6 +171,13 @@ class EblocClient:
         return {"info": info, "months": months, "stat": stat, "meters": meters}
 
 
+    async def fetch_meters(self, asoc: str, id_ap: str, month: str) -> dict[str, Any]:
+        """AjaxGetIndexContoare for one reading month ("2026-09")."""
+        return await self._post(
+            "AjaxGetIndexContoare", {"pIdAsoc": asoc, "pLuna": month, "pIdAp": id_ap}
+        )
+
+
 def _rows(reply: Any) -> list[dict]:
     """Rows of a {"1": {...}, "2": {...}} reply, in key order."""
     if not isinstance(reply, dict):
